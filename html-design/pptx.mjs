@@ -1,5 +1,5 @@
 // Browser geometry is the source of truth; text and images remain native PPTX objects.
-export function collectEditableSlide(board) {
+export function collectEditableSlide(board, paintOrder) {
   const origin = board.getBoundingClientRect();
   const items = [], warnings = [], sources = [];
   const emit = (node, item) => { items.push(item); sources.push(node); };
@@ -97,6 +97,12 @@ export function collectEditableSlide(board) {
       warnings.push(`${name}: 复杂文字对齐使用简化映射`);
     return cs.writingMode !== 'horizontal-tb' ? 'top' : anchor(alignment, reversed);
   };
+  const hiddenOpacity = new WeakMap();
+  const opacityHidden = el => {
+    if (!el) return false;
+    if (!hiddenOpacity.has(el)) hiddenOpacity.set(el, getComputedStyle(el).opacity === '0' || opacityHidden(el.parentElement));
+    return hiddenOpacity.get(el);
+  };
   const labelledObjects = [...board.querySelectorAll('[data-el]')];
   const textBlocks = new Set(labelledObjects.filter(el => !el.querySelector('[data-el]')));
   // A card can contain marked objects alongside unmarked notes. Collect the
@@ -114,14 +120,7 @@ export function collectEditableSlide(board) {
     }
   };
   for (const el of labelledObjects) {
-    if (textBlocks.has(el)) continue;
-    let visible = true;
-    for (let node = el; node && node !== board; node = node.parentElement) {
-      if (getComputedStyle(node).opacity !== '0') continue;
-      visible = false;
-      break;
-    }
-    if (visible) addUnmarkedTextBlocks(el);
+    if (!textBlocks.has(el) && !opacityHidden(el)) addUnmarkedTextBlocks(el);
   }
 
   const layoutDisplays = ['flex', 'inline-flex', 'grid', 'inline-grid'];
@@ -160,37 +159,130 @@ export function collectEditableSlide(board) {
 
   const graphics = [...board.querySelectorAll('svg,canvas')];
   const nodes = [...board.querySelectorAll('*')];
-  const raster = (el, kind, name, shadow) => {
-    const bounds = el.getBoundingClientRect(), area = origin;
-    const left = Math.max(area.left, Math.floor(bounds.left)), top = Math.max(area.top, Math.floor(bounds.top));
-    const right = Math.min(area.right, Math.ceil(bounds.right)), bottom = Math.min(area.bottom, Math.ceil(bounds.bottom));
-    if (right <= left || bottom <= top) return;
-    emit(el, { kind, name, shadow, index: nodes.indexOf(el), x: left - area.left, y: top - area.top,
-      w: right - left, h: bottom - top, href: kind === 'gradientText' ? el.closest('a')?.href : undefined,
-      clip: { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top } });
+  const within = (box, clip) => box.left >= clip.left - .1 && box.right <= clip.right + .1 &&
+    box.top >= clip.top - .1 && box.bottom <= clip.bottom + .1;
+  const intersection = (a, b) => ({
+    left: Math.max(a.left, b.left), right: Math.min(a.right, b.right),
+    top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom),
+  });
+  const hasArea = box => box.right > box.left && box.bottom > box.top;
+  const cornersFit = (box, fits) => fits(box.left, box.top) && fits(box.right, box.top) &&
+    fits(box.right, box.bottom) && fits(box.left, box.bottom);
+  const nodeIndices = new Map(nodes.map((node, index) => [node, index]));
+  const raster = (el, kind, name, shadow, region = el.getBoundingClientRect()) => {
+    const clip = intersection({ left: Math.floor(region.left), top: Math.floor(region.top),
+      right: Math.ceil(region.right), bottom: Math.ceil(region.bottom) }, origin);
+    if (!hasArea(clip)) return;
+    emit(el, { kind, name, shadow, index: nodeIndices.get(el), x: clip.left - origin.left, y: clip.top - origin.top,
+      w: clip.right - clip.left, h: clip.bottom - clip.top,
+      href: kind === 'gradientBackground' || kind === 'clippedBox' ? undefined : el.closest('a')?.href,
+      clip: { x: clip.left + scrollX, y: clip.top + scrollY, width: clip.right - clip.left, height: clip.bottom - clip.top } });
   };
-  const outsideClippingAncestor = el => {
-    const box = el.getBoundingClientRect();
-    for (let ancestor = el.parentElement; ancestor && ancestor !== board; ancestor = ancestor.parentElement) {
-      const style = getComputedStyle(ancestor);
-      const clipsX = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowX);
-      const clipsY = ['hidden', 'clip', 'scroll', 'auto'].includes(style.overflowY);
-      if (!clipsX && !clipsY) continue;
-      const clip = ancestor.getBoundingClientRect();
-      if ((clipsX && (box.right <= clip.left || box.left >= clip.right)) ||
-          (clipsY && (box.bottom <= clip.top || box.top >= clip.bottom))) return true;
+  const overflowClips = new WeakMap();
+  const readOverflowClip = parent => {
+    if (overflowClips.has(parent)) return overflowClips.get(parent);
+    const style = getComputedStyle(parent);
+    const clips = value => ['hidden', 'clip', 'scroll', 'auto'].includes(value);
+    const x = clips(style.overflowX), y = clips(style.overflowY);
+    if (!x && !y) { overflowClips.set(parent, null); return null; }
+    const bounds = parent.getBoundingClientRect(), geo = globalThis.__htmlDesignGeometry(parent);
+    const axisAligned = geo.supported && Math.abs(geo.angle % 360) < .01 && parent.offsetWidth && parent.offsetHeight;
+    const clip = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity, precise: null };
+    const margin = parseFloat(style.overflowClipMargin) || 0;
+    const mx = style.overflowX === 'clip' ? margin : 0, my = style.overflowY === 'clip' ? margin : 0;
+    // Axis-aligned overflow clips to the client box, inside borders and scrollbars.
+    if (axisAligned) {
+      const left = bounds.left + parent.clientLeft * geo.scale;
+      const top = bounds.top + parent.clientTop * geo.scale;
+      if (x) { clip.left = left - mx * geo.scale; clip.right = left + (parent.clientWidth + mx) * geo.scale; }
+      if (y) { clip.top = top - my * geo.scale; clip.bottom = top + (parent.clientHeight + my) * geo.scale; }
+    } else if (x && y && !margin) {
+      Object.assign(clip, { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom });
+    }
+    const radii = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(side => style[`border${side}Radius`].split(/\s+/));
+    const radius = (i, size) => Math.min(size / 2, Math.max(...radii.map(parts => {
+      const value = parts[i] || parts[0];
+      return value.endsWith('%') ? parseFloat(value) / 100 * size : parseFloat(value) || 0;
+    })));
+    const rx = x && y ? radius(0, parent.clientWidth) : 0, ry = x && y ? radius(1, parent.clientHeight) : 0;
+    if (geo.supported && (!axisAligned || (rx && ry))) {
+      const { a, b, c, d } = geo.matrix, determinant = a * d - b * c;
+      clip.precise = (sx, sy) => {
+        const dx = sx - geo.cx, dy = sy - geo.cy;
+        const px = (d * dx - c * dy) / determinant + geo.w / 2 - parent.clientLeft;
+        const py = (a * dy - b * dx) / determinant + geo.h / 2 - parent.clientTop;
+        const w = parent.clientWidth, h = parent.clientHeight;
+        if ((x && (px < -mx - .1 || px > w + mx + .1)) || (y && (py < -my - .1 || py > h + my + .1))) return false;
+        // Near a rounded corner, use browser paint instead of approximating the arc.
+        return !rx || !ry || Math.min(px, w - px) >= rx || Math.min(py, h - py) >= ry;
+      };
+    }
+    overflowClips.set(parent, clip);
+    return clip;
+  };
+  const overflowBounds = el => {
+    let bounds = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+    const precise = [];
+    let containingBlock;
+    for (let node = el; node && node !== board; node = node.parentElement) {
+      const parent = node.parentElement;
+      if (!parent || parent === board) break;
+      const position = getComputedStyle(node).position;
+      if (position === 'absolute' && node.offsetParent) containingBlock = node.offsetParent;
+      if (position === 'fixed') containingBlock = node.offsetParent || board;
+      // Positioned children can escape overflow between themselves and their containing block.
+      if (containingBlock && parent !== containingBlock && !parent.contains(containingBlock)) continue;
+      const clip = readOverflowClip(parent);
+      if (!clip) continue;
+      bounds = intersection(bounds, clip);
+      if (clip.precise) precise.push(clip.precise);
+    }
+    return { ...bounds, fits: box => within(box, bounds) && precise.every(test => cornersFit(box, test)),
+      rectangular: !precise.length };
+  };
+  const coveredByCapture = new Set();
+  const underCapture = el => {
+    for (let p = el.parentElement; p && p !== board; p = p.parentElement) {
+      if (coveredByCapture.has(p)) return true;
     }
     return false;
   };
   for (const el of nodes) {
     if ((el.matches('img[data-crop-image]') && el.parentElement?.matches('[data-crop-frame="1"]')) || (el.closest('svg') && !el.matches('svg'))) continue;
     const cs = getComputedStyle(el), box = rect(el);
-    if (!el.getClientRects().length || cs.visibility === 'hidden' || cs.opacity === '0' || !box.w || !box.h || outsideClippingAncestor(el)) continue;
+    if (!el.getClientRects().length || cs.visibility === 'hidden' || opacityHidden(el) || !box.w || !box.h || underCapture(el)) continue;
     const name = el.dataset.el || el.className?.baseVal || String(el.className || el.tagName);
+    const bounds = el.getBoundingClientRect(), limits = overflowBounds(el);
+    const visibleBounds = intersection(bounds, limits);
+    if (!hasArea(visibleBounds)) continue;
+    const clipped = !limits.fits(bounds);
+    let clippedTextRegion;
+    const ownsText = textBlocks.has(el) && el.textContent.trim();
+    const ownClip = ownsText ? readOverflowClip(el) : null;
+    if (ownsText && (ownClip || !limits.rectangular || Number.isFinite(limits.left) || Number.isFinite(limits.top))) {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const ink = text.getBoundingClientRect();
+      const ownFits = !ownClip || (within(ink, ownClip) && (!ownClip.precise || cornersFit(ink, ownClip.precise)));
+      if (hasArea(ink) && (!ownFits || !limits.fits(ink))) {
+        const visibleInk = ownClip ? intersection(ink, ownClip) : ink;
+        // Keep the element's own border box; its overflow clips the text inside it.
+        const paint = hasArea(visibleInk) ? { left: Math.min(bounds.left, visibleInk.left), top: Math.min(bounds.top, visibleInk.top),
+          right: Math.max(bounds.right, visibleInk.right), bottom: Math.max(bounds.bottom, visibleInk.bottom) } : bounds;
+        clippedTextRegion = intersection(paint, limits);
+      }
+    }
+    const masked = [cs.clipPath, cs.maskImage].some(value => value && value !== 'none');
+    if (masked || clippedTextRegion || (clipped && el.matches('img,svg,canvas,[data-crop-frame="1"]'))) {
+      raster(el, 'clippedElement', name, undefined, clippedTextRegion || visibleBounds);
+      coveredByCapture.add(el);
+      warnings.push(`${name}: 裁切内容作为独立图片导出`);
+      continue;
+    }
     const gradient = /^(?:linear|radial|conic)-gradient\(/.test(cs.backgroundImage);
     const clippedText = cs.backgroundClip.split(/,\s*/).includes('text');
     if (gradient && clippedText && textBlocks.has(el) && el.textContent.trim()) {
-      raster(el, 'gradientText', name);
+      raster(el, 'gradientText', name, undefined, visibleBounds);
       warnings.push(`${name}: 渐变文字作为独立图片导出`);
       continue;
     }
@@ -224,8 +316,20 @@ export function collectEditableSlide(board) {
       side.width === first.width && side.color.color === first.color.color && side.color.transparency === first.color.transparency) &&
       first.width < Math.min(box.w, box.h) && (geometry.type !== 'roundRect' || geometry.radius > first.width / 2) ? first : null;
     const container = !el.matches('img,svg,canvas');
-    if (gradientBackground) raster(el, 'gradientBackground', `${name}-background`, shadow);
-    if (container && ((!gradientBackground && fill.transparency < 100) || uniformStroke || (shadow && !gradientBackground))) {
+    const hasBoxPaint = fill.transparency < 100 || sides.some(visibleBorder) || shadow || cs.backgroundImage !== 'none';
+    if (container && clipped && hasBoxPaint) {
+      if (limits.rectangular && geometry?.type === 'rect' && near(box.rotation, 0) && !sides.some(visibleBorder) && !shadow &&
+          cs.backgroundImage === 'none' && cs.filter === 'none') {
+        emit(el, { kind: 'shape', x: visibleBounds.left - origin.left, y: visibleBounds.top - origin.top,
+          w: visibleBounds.right - visibleBounds.left, h: visibleBounds.bottom - visibleBounds.top,
+          name, fill, geometry: 'rect', opacity: Number(cs.opacity) });
+      } else {
+        raster(el, 'clippedBox', `${name}-background`, undefined, visibleBounds);
+        warnings.push(`${name}: 裁切背景作为独立图片导出`);
+      }
+    }
+    if (!clipped && gradientBackground) raster(el, 'gradientBackground', `${name}-background`, shadow);
+    if (!clipped && container && ((!gradientBackground && fill.transparency < 100) || uniformStroke || (shadow && !gradientBackground))) {
       // CSS borders lie inside the border box; DrawingML strokes straddle their path.
       const inset = uniformStroke ? uniformStroke.width / 2 : 0;
       emit(el, { kind: 'shape', x: box.x + inset, y: box.y + inset, w: box.w - inset * 2, h: box.h - inset * 2,
@@ -233,7 +337,7 @@ export function collectEditableSlide(board) {
         radius: Math.max(0, (geometry?.radius || 0) - inset), stroke: uniformStroke,
         shadow: gradientBackground ? undefined : shadow, opacity: Number(cs.opacity), rotation: box.rotation });
     }
-    if (!container || !uniformStroke) for (const border of sides.filter(visibleBorder)) {
+    if (!clipped && (!container || !uniformStroke)) for (const border of sides.filter(visibleBorder)) {
       const { side, width, color } = border;
       const points = side === 'Top' ? [box.x, box.y, box.w, 0]
         : side === 'Bottom' ? [box.x, box.y + box.h, box.w, 0]
@@ -446,13 +550,42 @@ export function collectEditableSlide(board) {
       });
     }
   }
-  // Nodes, not public names/classes, own export groups. No metadata enters the DOM.
-  const ownLeaves = new Map();
-  sources.forEach(node => ownLeaves.set(node, (ownLeaves.get(node) || 0) + 1));
-  const candidates = [...board.querySelectorAll('[data-el]')].filter(node =>
-    !node.matches('[data-stage],[data-artboard]') && ((ownLeaves.get(node) || 0) > 1 || sources.some(source => source !== node && node.contains(source))));
-  const groups = candidates.map((node, i) => ({ id: `g${i}`, name: node.dataset.el }));
-  const groupByNode = new Map(candidates.map((node, i) => [node, groups[i].id]));
+  if (paintOrder) {
+    if (paintOrder.length === nodes.length && paintOrder.every(([tag], i) => tag === nodes[i].nodeName)) {
+      const ordered = items.map((item, i) => {
+        const node = sources[i];
+        return { item, node, rank: paintOrder[nodeIndices.get(node)]?.[1], i };
+      });
+      if (ordered.every(entry => entry.rank !== null && entry.rank !== undefined)) {
+        ordered.sort((a, b) => a.rank - b.rank || a.i - b.i);
+        ordered.forEach(({ item, node }, i) => { items[i] = item; sources[i] = node; });
+      } else warnings.push('部分对象缺少浏览器绘制顺序，保留文档顺序');
+    } else warnings.push('无法对应浏览器绘制顺序，保留文档顺序');
+  }
+  // A PowerPoint group must paint as a contiguous subtree. Keep native
+  // grouping when it fits the measured order, and preserve order otherwise.
+  const groupBounds = new Map();
+  sources.forEach((source, i) => {
+    for (let node = source; node && node !== board; node = node.parentElement) {
+      if (!node.matches('[data-el]') || node.matches('[data-stage],[data-artboard]')) continue;
+      const bounds = groupBounds.get(node) || { first: i, last: i, count: 0 };
+      bounds.last = i;
+      bounds.count++;
+      groupBounds.set(node, bounds);
+    }
+  });
+  const groups = [], groupByNode = new Map();
+  for (const node of labelledObjects) {
+    const bounds = groupBounds.get(node);
+    if (!bounds || bounds.count < 2) continue;
+    if (bounds.last - bounds.first + 1 !== bounds.count) {
+      warnings.push(`${node.dataset.el}: 保留图层顺序，交错图层分别导出`);
+      continue;
+    }
+    const id = `g${groups.length}`;
+    groups.push({ id, name: node.dataset.el });
+    groupByNode.set(node, id);
+  }
   items.forEach((item, i) => {
     const path = [];
     for (let node = sources[i]; node && node !== board; node = node.parentElement) {
@@ -460,12 +593,13 @@ export function collectEditableSlide(board) {
     }
     item.groupPath = path;
   });
-  return { background: cssColor(getComputedStyle(board).backgroundColor), items, groups, warnings };
+  return { background: cssColor(opacityHidden(board) ? 'transparent' : getComputedStyle(board).backgroundColor), items, groups, warnings };
 }
 
-async function screenshotGradient(page, board, item) {
+async function screenshotPaint(page, board, item) {
   const target = board.locator('*').nth(item.index);
-  const restore = await target.evaluateHandle((el, backdrop) => {
+  const restore = await target.evaluateHandle((el, kind) => {
+    const backdrop = kind === 'gradientBackground' || kind === 'clippedBox';
     const original = new Map();
     const set = (node, property, value) => {
       if (!original.has(node)) original.set(node, node.getAttribute('style'));
@@ -483,9 +617,11 @@ async function screenshotGradient(page, board, item) {
       set(el, '-webkit-text-fill-color', 'transparent');
       set(el, 'text-shadow', 'none');
       set(el, 'text-decoration-color', 'transparent');
-      set(el, 'border-color', 'transparent');
-      set(el, 'outline-color', 'transparent');
-      set(el, 'box-shadow', 'none');
+      if (kind === 'gradientBackground') {
+        set(el, 'border-color', 'transparent');
+        set(el, 'outline-color', 'transparent');
+        set(el, 'box-shadow', 'none');
+      }
     }
     return () => {
       for (const [node, style] of original) {
@@ -493,7 +629,7 @@ async function screenshotGradient(page, board, item) {
         else node.setAttribute('style', style);
       }
     };
-  }, item.kind === 'gradientBackground', { timeout: 30_000 });
+  }, item.kind, { timeout: 30_000 });
   try {
     const png = await page.screenshot({ type: 'png', scale: 'device', omitBackground: true, fullPage: true, clip: item.clip });
     return `image/png;base64,${png.toString('base64')}`;
@@ -577,8 +713,8 @@ export async function addEditableSlide({ pptx, slide, data, page, board, context
       if (item.kind === 'graphic') {
         const png = await board.locator('svg,canvas').nth(item.index).screenshot({ type: 'png', scale: 'device' });
         source = `image/png;base64,${png.toString('base64')}`;
-      } else if (item.kind === 'gradientText' || item.kind === 'gradientBackground') {
-        source = await screenshotGradient(page, board, item);
+      } else if (item.clip) {
+        source = await screenshotPaint(page, board, item);
       } else if (item.source.startsWith('data:')) {
         if (/;base64,/i.test(item.source)) source = item.source;
         else {

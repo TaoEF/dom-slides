@@ -26,6 +26,36 @@ body>*:not([data-stage]){display:none!important}
 *,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}
 `;
 
+function boardPaintOrder({ documents, strings }, boardIndex) {
+  const { nodes, layout } = documents[0] || {};
+  if (!nodes?.nodeType || !nodes.parentIndex || !nodes.nodeName || !nodes.attributes || !layout?.paintOrders) return [];
+  const children = new Map(), pseudo = new Set(nodes.pseudoType?.index ?? []);
+  const ranks = new Map();
+  layout.nodeIndex.forEach((node, index) => {
+    const rank = layout.paintOrders?.[index];
+    if (rank != null && !ranks.has(node)) ranks.set(node, rank);
+  });
+  for (let i = 0; i < nodes.nodeType.length; i++) {
+    if (nodes.nodeType[i] !== 1 || pseudo.has(i)) continue;
+    const parent = nodes.parentIndex[i];
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(i);
+  }
+  const descend = function* (node) {
+    const stack = [...(children.get(node) || [])].reverse();
+    while (stack.length) {
+      const child = stack.pop();
+      yield child;
+      const nested = children.get(child) || [];
+      for (let i = nested.length - 1; i >= 0; i--) stack.push(nested[i]);
+    }
+  };
+  const boardAttribute = strings.indexOf('data-artboard');
+  const boards = [...descend(0)].filter(i =>
+    nodes.attributes[i]?.some((attribute, index) => index % 2 === 0 && attribute === boardAttribute));
+  return [...descend(boards[boardIndex])].map(i => [strings[nodes.nodeName[i]], ranks.get(i) ?? null]);
+}
+
 // Render the submitted DOM snapshot, never reread the potentially older HTML file.
 export async function exportDocument({ html, baseUrl, title = 'design', format }, options = {}) {
   if (!['pdf', 'pptx'].includes(format)) throw new Error('不支持的导出格式');
@@ -128,13 +158,25 @@ export async function exportDocument({ html, baseUrl, title = 'design', format }
     pptx.subject = 'HTML 画板导出（可编辑文字与图片）';
     pptx.author = 'HTML Design';
     const grouping = [];
+    let paintSession;
     for (let i = 0; i < sizes.length; i++) {
       await select(i);
       const slide = pptx.addSlide();
-      const data = await slides.nth(i).evaluate(collectEditableSlide);
+      const board = slides.nth(i);
+      // Most decks follow document order. Ask Chromium for its actual paint
+      // order on pages that use explicit layering, including nested contexts.
+      const usesLayers = await board.evaluate(node => [...node.querySelectorAll('*')].some(el =>
+        el.getClientRects().length && getComputedStyle(el).zIndex !== 'auto'));
+      let paintOrder;
+      if (usesLayers) {
+        paintSession ||= await context.newCDPSession(page);
+        const snapshot = await paintSession.send('DOMSnapshot.captureSnapshot', { computedStyles: [], includePaintOrder: true });
+        paintOrder = boardPaintOrder(snapshot, i);
+      }
+      const data = await board.evaluate(collectEditableSlide, paintOrder);
       grouping.push({ owners: data.items.map(item => item.groupPath), groups: data.groups, pictures: data.items.map(item => item.crop || item.mask ? {crop:item.crop,mask:item.mask,maskGeometry:item.maskGeometry} : null) });
-      await addEditableSlide({ pptx, slide, data, page, board: slides.nth(i), context, scale: (first.width / sizes[i].width) * (96 / units) });
-      if (options.onSlideImage) await options.onSlideImage(i, await slides.nth(i).screenshot({ type: 'png', scale: 'device', animations: 'disabled' }));
+      await addEditableSlide({ pptx, slide, data, page, board, context, scale: (first.width / sizes[i].width) * (96 / units) });
+      if (options.onSlideImage) await options.onSlideImage(i, await board.screenshot({ type: 'png', scale: 'device', animations: 'disabled' }));
     }
     let bytes = await pptx.write({ outputType: 'nodebuffer', compression: true });
     if (grouping.some(plan => plan.groups.length || plan.pictures.some(Boolean))) {
