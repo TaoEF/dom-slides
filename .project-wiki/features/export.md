@@ -81,6 +81,10 @@ PptxGenJS 4 没有公开 addGroup API；生成后以真实 XML 树移动原叶�
 
 裁切 frame 只导出一个原生 pic，内部完整 img 不重复发出；实际 CSS cover/zoom/focus 派生原图 srcRect，使用同一个全源图 relationship。窗口使用局部真实尺寸/中心、累积角度，外框背景描边与 pic 保留语义组合。统一圆角用 XML picture prstGeom=roundRect 和真实 adjustment，不使用 PptxGenJS 的 ellipse rounding 冒充；后处理按叶子顺序对应，不按重复名称匹配。PDF 直接渲染同一两层 DOM。QA 内部裁切 img 仍检查解码，但预期隐藏部分不作为页面越界；外框仍正常检查。
 
+独立文字布局以实测 DOM 坐标导出：多行 Grid 中的独立文本项、带间距且有独立排版的文字块分别生成原生文本框；连续富文本和普通段落继续在同框重排。带装饰子元素的 Flex/Grid 单行匿名文本使用实测起点，避免列表符贴住首字。浏览器实测为单行的链接保留单行和原超链接。
+
+PPTX 将背景裁到字形上的渐变文字取样为透明 PNG，仅在导出渲染页隔离该对象。标记对象上的普通渐变背景单独取样，前景常规文字、边框继续使用各自的本机对象。图片上的单层无扩散外投影映射为 DrawingML 阴影。多层或带扩散的阴影仍可能简化。真实稿件用浏览器参考和 Office 渲染逐页对照，另外检查文字、图片和链接关系。
+
 ## Workflows
 
 `node html-design/export-cli.mjs <pptx|pdf> input.html --output result.xxx` 复用同一 exportDocument，无需打开编辑器或常驻服务。输入限定普通文件、最多32MiB，打开前先校验类型，非阻塞/拒绝跟随替换后符号链接的打开配合打开后再校验，避免 FIFO 在检查前阻塞和中断失效；摘要返回实际字节 SHA-256 revision 和绝对输入/输出路径；不写源文件，不自动交接活跃稿。默认随机 loopback 临时只读服务按 realpath 限定输入目录/显式 root，拒绝根外 symlink、隐藏路径与非GET/HEAD；--base-url 只接收 loopback HTTP(S) IP 原稿 URL，使用已有服务且不关闭它。输出独占创建，不覆盖源/已有输出，失败只清理本次拥有的部分文件；finally 关闭临时服务，SIGINT/SIGTERM 通过可选 signal 关闭现有浏览器。具体调用见 references/export-cli.md。

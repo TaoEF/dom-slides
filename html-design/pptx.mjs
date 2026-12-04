@@ -11,6 +11,15 @@ export function collectEditableSlide(board) {
       transparency: Math.round((1 - (numbers[3] ?? 1)) * 100),
     };
   };
+  const boxShadow = (cs, scale) => {
+    const parts = cs.boxShadow.match(/^(rgba?\([^)]+\)) (-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px 0px$/);
+    if (!parts) return;
+    const { color, transparency } = cssColor(parts[1]);
+    const [x, y, blur] = parts.slice(2).map(Number);
+    if (transparency === 100) return;
+    return { color, opacity: 1 - transparency / 100, blur: blur * scale, offset: Math.hypot(x, y) * scale,
+      angle: (Math.atan2(y, x) * 180 / Math.PI + 360) % 360 };
+  };
   const rect = el => {
     const r = el.getBoundingClientRect(), g = globalThis.__htmlDesignGeometry(el);
     if (g.supported && (!el.matches('svg,canvas') || el.matches('svg[data-shape]'))) {
@@ -115,7 +124,51 @@ export function collectEditableSlide(board) {
     if (visible) addUnmarkedTextBlocks(el);
   }
 
+  const layoutDisplays = ['flex', 'inline-flex', 'grid', 'inline-grid'];
+  const directText = el => [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+  const splitParts = new Set();
+  const partitionText = el => {
+    if (directText(el).length) return;
+    const style = getComputedStyle(el);
+    if (style.writingMode !== 'horizontal-tb') return;
+    const directChildren = [...el.children];
+    // display:contents has no box, but its visible descendants still own text.
+    if (directChildren.some(child => getComputedStyle(child).display === 'contents' && child.textContent.trim())) return;
+    const children = directChildren.filter(child => child.getClientRects().length &&
+      !['script', 'style', 'template'].includes(child.localName) &&
+      getComputedStyle(child).visibility === 'visible' && getComputedStyle(child).opacity !== '0');
+    if (children.length < 2 || children.some(child => !child.textContent.trim())) return;
+    const gridRows = style.gridTemplateRows.match(/[\d.]+px/g) || [];
+    const independentTracks = style.display.includes('grid') && gridRows.length > 1;
+    // Keep the visual spacing of independent blocks. Contiguous rich
+    // paragraphs still use one resizable native textbox.
+    const verticalFlow = style.display === 'block' || (style.display.includes('flex') && style.flexDirection.startsWith('column'));
+    const childStyles = children.map(child => getComputedStyle(child));
+    const distinctTypography = new Set(childStyles.map(child => child.fontSize + '/' + child.lineHeight)).size > 1;
+    const spacedBlocks = verticalFlow && (distinctTypography || parseFloat(style.rowGap) > 0) &&
+      childStyles.every(child => ['block', 'flow-root'].includes(child.display)) &&
+      children.some((child, i) => i && child.getBoundingClientRect().top - children[i - 1].getBoundingClientRect().bottom > 1);
+    if (!independentTracks && !spacedBlocks) return;
+    textBlocks.delete(el);
+    for (const child of children) {
+      textBlocks.add(child);
+      splitParts.add(child);
+      partitionText(child);
+    }
+  };
+  [...textBlocks].forEach(partitionText);
+
   const graphics = [...board.querySelectorAll('svg,canvas')];
+  const nodes = [...board.querySelectorAll('*')];
+  const raster = (el, kind, name, shadow) => {
+    const bounds = el.getBoundingClientRect(), area = origin;
+    const left = Math.max(area.left, Math.floor(bounds.left)), top = Math.max(area.top, Math.floor(bounds.top));
+    const right = Math.min(area.right, Math.ceil(bounds.right)), bottom = Math.min(area.bottom, Math.ceil(bounds.bottom));
+    if (right <= left || bottom <= top) return;
+    emit(el, { kind, name, shadow, index: nodes.indexOf(el), x: left - area.left, y: top - area.top,
+      w: right - left, h: bottom - top, href: kind === 'gradientText' ? el.closest('a')?.href : undefined,
+      clip: { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top } });
+  };
   const outsideClippingAncestor = el => {
     const box = el.getBoundingClientRect();
     for (let ancestor = el.parentElement; ancestor && ancestor !== board; ancestor = ancestor.parentElement) {
@@ -129,12 +182,21 @@ export function collectEditableSlide(board) {
     }
     return false;
   };
-  for (const el of board.querySelectorAll('*')) {
+  for (const el of nodes) {
     if ((el.matches('img[data-crop-image]') && el.parentElement?.matches('[data-crop-frame="1"]')) || (el.closest('svg') && !el.matches('svg'))) continue;
     const cs = getComputedStyle(el), box = rect(el);
     if (!el.getClientRects().length || cs.visibility === 'hidden' || cs.opacity === '0' || !box.w || !box.h || outsideClippingAncestor(el)) continue;
     const name = el.dataset.el || el.className?.baseVal || String(el.className || el.tagName);
+    const gradient = /^(?:linear|radial|conic)-gradient\(/.test(cs.backgroundImage);
+    const clippedText = cs.backgroundClip.split(/,\s*/).includes('text');
+    if (gradient && clippedText && textBlocks.has(el) && el.textContent.trim()) {
+      raster(el, 'gradientText', name);
+      warnings.push(`${name}: 渐变文字作为独立图片导出`);
+      continue;
+    }
+    const gradientBackground = gradient && !clippedText && el.matches('[data-el]') && !el.matches('img,svg,canvas');
     const fill = cssColor(cs.backgroundColor);
+    const shadow = boxShadow(cs, box.scale);
     const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side => ({
       side, width: (parseFloat(cs[`border${side}Width`]) || 0) * box.scale,
       style: cs[`border${side}Style`], color: cssColor(cs[`border${side}Color`]),
@@ -162,12 +224,14 @@ export function collectEditableSlide(board) {
       side.width === first.width && side.color.color === first.color.color && side.color.transparency === first.color.transparency) &&
       first.width < Math.min(box.w, box.h) && (geometry.type !== 'roundRect' || geometry.radius > first.width / 2) ? first : null;
     const container = !el.matches('img,svg,canvas');
-    if (container && (fill.transparency < 100 || uniformStroke)) {
+    if (gradientBackground) raster(el, 'gradientBackground', `${name}-background`, shadow);
+    if (container && ((!gradientBackground && fill.transparency < 100) || uniformStroke || (shadow && !gradientBackground))) {
       // CSS borders lie inside the border box; DrawingML strokes straddle their path.
       const inset = uniformStroke ? uniformStroke.width / 2 : 0;
       emit(el, { kind: 'shape', x: box.x + inset, y: box.y + inset, w: box.w - inset * 2, h: box.h - inset * 2,
-        name, fill, geometry: geometry?.type || 'rect', radius: Math.max(0, (geometry?.radius || 0) - inset),
-        stroke: uniformStroke, opacity: Number(cs.opacity), rotation: box.rotation });
+        name, fill: gradientBackground ? { ...fill, transparency: 100 } : fill, geometry: geometry?.type || 'rect',
+        radius: Math.max(0, (geometry?.radius || 0) - inset), stroke: uniformStroke,
+        shadow: gradientBackground ? undefined : shadow, opacity: Number(cs.opacity), rotation: box.rotation });
     }
     if (!container || !uniformStroke) for (const border of sides.filter(visibleBorder)) {
       const { side, width, color } = border;
@@ -205,7 +269,7 @@ export function collectEditableSlide(board) {
       if (!geometry && corners.some(([x,y])=>x>0||y>0)) warnings.push(`${name}: 不统一的图片圆角使用矩形近似`);
       emit(img, { kind:'image', x:cx-w*box.scale/2, y:cy-h*box.scale/2, w:w*box.scale, h:h*box.scale, rotation:box.rotation, name, source:img.currentSrc||img.src, naturalWidth:img.naturalWidth,naturalHeight:img.naturalHeight, fit:crop?'crop':fit, crop, mask:geometry && radius>0 ? Math.min(.5,radius/Math.min(w,h)) : 0, maskGeometry:geometry?.type === 'ellipse' ? 'ellipse' : 'roundRect', opacity:Number(cs.opacity), href:img.closest('a')?.href });
     } else if (el.matches('img')) {
-      emit(el, { kind: 'image', ...box, name, source: el.currentSrc || el.src, naturalWidth: el.naturalWidth, naturalHeight: el.naturalHeight, fit: cs.objectFit, opacity: Number(cs.opacity), href: el.closest('a')?.href });
+      emit(el, { kind: 'image', ...box, name, shadow, source: el.currentSrc || el.src, naturalWidth: el.naturalWidth, naturalHeight: el.naturalHeight, fit: cs.objectFit, opacity: Number(cs.opacity), href: el.closest('a')?.href });
     } else if (el.matches('svg[data-shape]')) {
       const kind = el.dataset.shape;
       const endpoints = el.dataset.shapeEndpoints?.trim().split(/\s+/).map(Number);
@@ -274,10 +338,13 @@ export function collectEditableSlide(board) {
     } else if (textBlocks.has(el) && el.textContent.trim()) {
       // Keep authored breaks, not the browser's width-dependent soft wraps.
       const runs = [], textItems = new Set(), lineRects = [];
-      const keepSingleLine = ['inline', 'inline-block'].includes(cs.display) ||
-        el.matches('h1,h2,h3,h4,h5,h6,[role="heading"],[data-text-box]') ||
+      const hasAnonymousLayoutText = layoutDisplays.includes(cs.display) && directText(el).length &&
+        [...el.children].some(child => child.getClientRects().length) &&
+        [...el.children].every(child => !child.textContent.trim());
+      const keepSingleLine = splitParts.has(el) || ['inline', 'inline-block'].includes(cs.display) ||
+        el.matches('h1,h2,h3,h4,h5,h6,[role="heading"],[data-text-box],a[href]') ||
         !!el.closest('header,footer') || ['nowrap', 'pre'].includes(cs.whiteSpace);
-      const textRange = keepSingleLine ? document.createRange() : null;
+      const textRange = keepSingleLine || hasAnonymousLayoutText ? document.createRange() : null;
       let wrappedRun = false;
       let lastKey = null, pendingSpace = null, pendingBlockBreak = false;
       const baseStyle = styles(cs, el.textContent, box.scale);
@@ -362,10 +429,17 @@ export function collectEditableSlide(board) {
         ((parseFloat(cs[`padding${side}`]) || 0) + (parseFloat(cs[`border${side}Width`]) || 0)) * box.scale);
       const textHeight = nowrap && cs.display === 'inline' && near(box.rotation, 0)
         ? Math.max(box.h, lineHeight + padding[0] + padding[2]) : box.h;
+      const align = cs.textAlign === 'start' ? (cs.direction === 'rtl' ? 'right' : 'left')
+        : cs.textAlign === 'end' ? (cs.direction === 'rtl' ? 'left' : 'right') : cs.textAlign;
+      // A flex/grid marker is a separate painted object. Start its anonymous
+      // single-line text at the browser's measured origin after the marker.
+      const textLeft = hasAnonymousLayoutText && oneVisualLine && near(box.rotation, 0)
+        ? Math.min(...lineRects.map(r => r.left)) - origin.left : null;
+      const inset = textLeft === null ? 0 : Math.max(0, textLeft - box.x - padding[3]);
       if (runs.length) emit(el, {
-        kind: 'text', ...box, h: textHeight, name, runs, ...baseStyle,
-        nowrap, shrink: nowrap && cs.display === 'inline-block',
-        align: ['left', 'center', 'right', 'justify'].includes(cs.textAlign) ? cs.textAlign : 'left',
+        kind: 'text', ...box, x: box.x + inset, w: Math.max(1, box.w - inset), h: textHeight, name, runs, ...baseStyle,
+        nowrap: nowrap || textLeft !== null, shrink: nowrap && cs.display === 'inline-block',
+        align: textLeft !== null ? 'left' : ['left', 'center', 'right', 'justify'].includes(align) ? align : 'left',
         valign: textVertical(el, cs, name, textItems),
         lineHeight, padding,
         href: el.closest('a')?.href,
@@ -389,9 +463,52 @@ export function collectEditableSlide(board) {
   return { background: cssColor(getComputedStyle(board).backgroundColor), items, groups, warnings };
 }
 
+async function screenshotGradient(page, board, item) {
+  const target = board.locator('*').nth(item.index);
+  const restore = await target.evaluateHandle((el, backdrop) => {
+    const original = new Map();
+    const set = (node, property, value) => {
+      if (!original.has(node)) original.set(node, node.getAttribute('style'));
+      node.style.setProperty(property, value, 'important');
+    };
+    // Retain layout, clipping ancestors and transforms while isolating paint.
+    for (const node of document.body.querySelectorAll('*')) {
+      if (node !== el && (backdrop || !el.contains(node))) set(node, 'visibility', 'hidden');
+    }
+    for (const node of [document.documentElement, document.body]) set(node, 'background', 'none');
+    set(el, 'visibility', 'visible');
+    if (backdrop) {
+      set(el, 'background-image', getComputedStyle(el).backgroundImage);
+      set(el, 'color', 'transparent');
+      set(el, '-webkit-text-fill-color', 'transparent');
+      set(el, 'text-shadow', 'none');
+      set(el, 'text-decoration-color', 'transparent');
+      set(el, 'border-color', 'transparent');
+      set(el, 'outline-color', 'transparent');
+      set(el, 'box-shadow', 'none');
+    }
+    return () => {
+      for (const [node, style] of original) {
+        if (style === null) node.removeAttribute('style');
+        else node.setAttribute('style', style);
+      }
+    };
+  }, item.kind === 'gradientBackground', { timeout: 30_000 });
+  try {
+    const png = await page.screenshot({ type: 'png', scale: 'device', omitBackground: true, fullPage: true, clip: item.clip });
+    return `image/png;base64,${png.toString('base64')}`;
+  } finally {
+    await restore.evaluate(reset => reset()).finally(() => restore.dispose());
+  }
+}
+
 export async function addEditableSlide({ pptx, slide, data, page, board, context, scale = 1 }) {
   const px = v => v * scale / 96;
   const pt = v => v * scale * .75;
+  const nativeShadow = shadow => shadow && { ...shadow, type: 'outer',
+    // PptxGenJS rounds image shadow angles and treats zero as 270°.
+    angle: (Math.round(shadow.angle) % 360) || 1,
+    blur: pt(shadow.blur) || 0.00001, offset: pt(shadow.offset) || 0.00001 };
   const textOptions = options => ({
     fontFace: options.fontFace, fontSize: pt(options.fontSize), charSpacing: pt(options.charSpacing || 0),
     bold: options.bold, italic: options.italic, underline: options.underline, strike: options.strike,
@@ -419,6 +536,7 @@ export async function addEditableSlide({ pptx, slide, data, page, board, context
           transparency: 100 - (100 - item.stroke.color.transparency) * item.opacity, width: pt(item.stroke.width) }
           : { transparency: 100 },
         rectRadius: item.geometry === 'roundRect' ? px(item.radius) : undefined,
+        shadow: nativeShadow(item.shadow),
       });
     } else if (item.kind === 'arrowPath') {
       const points = item.points.map(point => point.close ? {close:true} : {
@@ -459,6 +577,8 @@ export async function addEditableSlide({ pptx, slide, data, page, board, context
       if (item.kind === 'graphic') {
         const png = await board.locator('svg,canvas').nth(item.index).screenshot({ type: 'png', scale: 'device' });
         source = `image/png;base64,${png.toString('base64')}`;
+      } else if (item.kind === 'gradientText' || item.kind === 'gradientBackground') {
+        source = await screenshotGradient(page, board, item);
       } else if (item.source.startsWith('data:')) {
         if (/;base64,/i.test(item.source)) source = item.source;
         else {
@@ -488,10 +608,10 @@ export async function addEditableSlide({ pptx, slide, data, page, board, context
       const sizing = ['cover', 'contain'].includes(item.fit) ? { type: item.fit, w: position.w, h: position.h } : undefined;
       // PptxGenJS calculates crop from the supplied intrinsic aspect, then uses sizing as the viewport.
       const intrinsic = sizing && item.naturalWidth ? { w: position.w, h: position.w * item.naturalHeight / item.naturalWidth } : {};
-      slide.addImage({ ...position, ...intrinsic, sizing, data: source, transparency: (1 - (item.opacity ?? 1)) * 100, altText: item.name, hyperlink: item.href ? { url: item.href } : undefined });
+      slide.addImage({ ...position, ...intrinsic, sizing, data: source, transparency: (1 - (item.opacity ?? 1)) * 100, altText: item.name, shadow: nativeShadow(item.shadow), hyperlink: item.href ? { url: item.href } : undefined });
     }
   }
-  slide.addNotes(data.warnings.length ? `文字和图片均为可编辑元素。以下效果可能简化：\n${data.warnings.join('\n')}` : '文字和图片均为可编辑元素。');
+  slide.addNotes(data.warnings.length ? `以下效果采用兼容处理：\n${data.warnings.join('\n')}` : '常规文字和图片均为可编辑元素。');
 }
 
 // Runs in the existing export browser, on trusted PptxGenJS XML, never design scripts.
