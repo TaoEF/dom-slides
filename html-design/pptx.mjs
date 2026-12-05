@@ -196,9 +196,9 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
       right: Math.ceil(region.right), bottom: Math.ceil(region.bottom) }, origin);
     if (!hasArea(clip)) return;
     emit(el, { kind, name, shadow, index: nodeIndices.get(el), x: clip.left - origin.left, y: clip.top - origin.top,
-      hideChildren: kind === 'gradientText' && markedLayoutLabels.has(el),
+      hideChildren: kind === 'backgroundText' && markedLayoutLabels.has(el),
       w: clip.right - clip.left, h: clip.bottom - clip.top,
-      href: kind === 'gradientBackground' || kind === 'clippedBox' ? undefined : el.closest('a')?.href,
+      href: kind === 'background' || kind === 'clippedBox' ? undefined : el.closest('a')?.href,
       clip: { x: clip.left + scrollX, y: clip.top + scrollY, width: clip.right - clip.left, height: clip.bottom - clip.top } });
   };
   const overflowClips = new WeakMap();
@@ -302,14 +302,14 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
       warnings.push(`${name}: 裁切内容作为独立图片导出`);
       continue;
     }
-    const gradient = /^(?:linear|radial|conic)-gradient\(/.test(cs.backgroundImage);
+    const hasBackgroundImage = /^(?:none,\s*)*(?:url\(|(?:repeating-)?(?:linear|radial|conic)-gradient\()/.test(cs.backgroundImage);
     const clippedText = cs.backgroundClip.split(/,\s*/).includes('text');
-    if (gradient && clippedText && textBlocks.has(el) && el.textContent.trim()) {
-      raster(el, 'gradientText', name, undefined, visibleBounds);
-      warnings.push(`${name}: 渐变文字作为独立图片导出`);
+    if (hasBackgroundImage && clippedText && ownsText) {
+      raster(el, 'backgroundText', name, undefined, visibleBounds);
+      warnings.push(`${name}: 背景裁切文字作为独立图片导出`);
       continue;
     }
-    const gradientBackground = gradient && !clippedText && el.matches('[data-el]') && !el.matches('img,svg,canvas');
+    const capturedBackground = hasBackgroundImage && !clippedText && el.matches('[data-el]') && !el.matches('img,svg,canvas');
     const fill = cssColor(cs.backgroundColor);
     const shadow = boxShadow(cs, box.scale);
     const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side => ({
@@ -351,14 +351,17 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
         warnings.push(`${name}: 裁切背景作为独立图片导出`);
       }
     }
-    if (!clipped && gradientBackground) raster(el, 'gradientBackground', `${name}-background`, shadow);
-    if (!clipped && container && ((!gradientBackground && fill.transparency < 100) || uniformStroke || (shadow && !gradientBackground))) {
+    if (!clipped && capturedBackground) {
+      raster(el, 'background', `${name}-background`, shadow);
+      warnings.push(`${name}: 背景单独作为图片导出`);
+    }
+    if (!clipped && container && ((!capturedBackground && fill.transparency < 100) || uniformStroke || (shadow && !capturedBackground))) {
       // CSS borders lie inside the border box; DrawingML strokes straddle their path.
       const inset = uniformStroke ? uniformStroke.width / 2 : 0;
       emit(el, { kind: 'shape', x: box.x + inset, y: box.y + inset, w: box.w - inset * 2, h: box.h - inset * 2,
-        name, fill: gradientBackground ? { ...fill, transparency: 100 } : fill, geometry: geometry?.type || 'rect',
+        name, fill: capturedBackground ? { ...fill, transparency: 100 } : fill, geometry: geometry?.type || 'rect',
         radius: Math.max(0, (geometry?.radius || 0) - inset), stroke: uniformStroke,
-        shadow: gradientBackground ? undefined : shadow, opacity: Number(cs.opacity), rotation: box.rotation });
+        shadow: capturedBackground ? undefined : shadow, opacity: Number(cs.opacity), rotation: box.rotation });
     }
     if (!clipped && (!container || !uniformStroke)) for (const border of sides.filter(visibleBorder)) {
       const { side, width, color } = border;
@@ -376,7 +379,7 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
     if ((fill.transparency < 100 || sides.some(visibleBorder)) && (!geometry || (sides.some(visibleBorder) && !uniformStroke))) {
       warnings.push(`${name}: 边框或圆角使用简化映射`);
     }
-    if (cs.backgroundImage !== 'none' || cs.filter !== 'none') warnings.push(`${name}: 复杂背景或滤镜`);
+    if ((!capturedBackground && cs.backgroundImage !== 'none') || cs.filter !== 'none') warnings.push(`${name}: 复杂背景或滤镜`);
     const mirror = imageMirror(el, cs, box);
     if (!box.supported && !mirror && !el.matches('svg,canvas')) warnings.push(`${name}: 不支持的变换使用外框近似`);
     if (el.matches('[data-crop-frame="1"]')) {
@@ -669,7 +672,7 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
 async function screenshotPaint(page, board, item) {
   const target = board.locator('*').nth(item.index);
   const restore = await target.evaluateHandle((el, { kind, hideChildren }) => {
-    const backdrop = kind === 'gradientBackground' || kind === 'clippedBox';
+    const backdrop = kind === 'background' || kind === 'clippedBox';
     const original = new Map();
     const set = (node, property, value) => {
       if (!original.has(node)) original.set(node, node.getAttribute('style'));
@@ -682,12 +685,14 @@ async function screenshotPaint(page, board, item) {
     for (const node of [document.documentElement, document.body]) set(node, 'background', 'none');
     set(el, 'visibility', 'visible');
     if (backdrop) {
-      set(el, 'background-image', getComputedStyle(el).backgroundImage);
+      const { backgroundImage, backgroundColor } = getComputedStyle(el);
+      set(el, 'background-image', backgroundImage);
+      set(el, 'background-color', backgroundColor);
       set(el, 'color', 'transparent');
       set(el, '-webkit-text-fill-color', 'transparent');
       set(el, 'text-shadow', 'none');
       set(el, 'text-decoration-color', 'transparent');
-      if (kind === 'gradientBackground') {
+      if (kind === 'background') {
         set(el, 'border-color', 'transparent');
         set(el, 'outline-color', 'transparent');
         set(el, 'box-shadow', 'none');

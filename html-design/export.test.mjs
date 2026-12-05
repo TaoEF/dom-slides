@@ -791,3 +791,67 @@ test('PPTX isolated gradient labels exclude separately exported markers', async 
   }, data));
   assert.equal(alpha, 0, 'the native dot is not duplicated into the label image');
 });
+
+test('PPTX captures CSS photo fills, repeating gradients and textured glyphs independently', async () => {
+  const texture = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><path fill="#1234af" d="M0 0h50v50H0z"/><path fill="#08bd60" d="M50 0h50v50H50z"/></svg>');
+  const { xml, zip } = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:760px;height:440px;font:24px/30px Arial}
+    .banner{position:absolute;left:24px;top:20px;width:320px;height:80px;border-radius:12px;
+      background:url("${texture}") center/200px 80px no-repeat currentColor;color:white;white-space:nowrap}
+    .stripes{position:absolute;left:24px;top:125px;width:240px;height:68px;
+      background:repeating-linear-gradient(90deg,#ff0000 0 12px,#0000ff 12px 24px)}
+    .texture{position:absolute;left:24px;top:230px;width:300px;height:84px;
+      background:url("${texture}") center/100% 100%;background-clip:text;color:transparent;
+      font:bold 48px/84px Arial;text-decoration:none}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="photo-banner" class="banner">Editable white caption</div>
+    <div data-el="stripes" class="stripes"></div>
+    <a data-el="photo-ink" class="texture" href="https://example.com/texture">TEXTURE</a>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const banner = slide.groups.find(g => g.name === 'photo-banner');
+  assert.deepEqual(banner.children.map(o => [o.kind, o.name]), [['pic', 'photo-banner-background'], ['sp', 'photo-banner']]);
+  assert.equal(banner.children[1].text, 'Editable white caption');
+  assert.equal(slide.leaves.find(o => o.name === 'stripes-background')?.kind, 'pic');
+  const ink = slide.leaves.find(o => o.name === 'photo-ink');
+  assert.equal(ink?.kind, 'pic');
+  assert.match(ink.xml, /<a:hlinkClick/);
+  assert.match(await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string'), /https:\/\/example\.com\/texture/);
+  assert.doesNotMatch(xml, /<a:t>TEXTURE<\/a:t>/);
+
+  const pngs = await Promise.all(Object.values(zip.files).filter(file => /^ppt\/media\/.*\.png$/.test(file.name))
+    .map(file => file.async('base64')));
+  assert.equal(pngs.length, 3);
+  const samples = await xmlPage(page => page.evaluate(async encoded => Promise.all(encoded.map(async bits => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + bits;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const pixel = (x, y) => [...ctx.getImageData(x, y, 1, 1).data];
+    const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
+    let white = 0, blue = 0, green = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 230) continue;
+      const x = (i / 4) % img.width;
+      if (x >= 132 && x < 508 && pixels[i] > 240 && pixels[i + 1] > 240 && pixels[i + 2] > 240) white++;
+      if (pixels[i + 2] > 130 && pixels[i + 1] < 90) blue++;
+      if (pixels[i + 1] > 150 && pixels[i + 2] < 120) green++;
+    }
+    return { width: img.width, cornerAlpha: pixels[3], left: pixel(8, 36), next: pixel(36, 36), white, blue, green };
+  })), pngs));
+  const photo = samples.find(o => o.width === 640);
+  assert.ok(photo.blue > 100 && photo.green > 100 && photo.white === 0 && photo.cornerAlpha === 0,
+    'photo and rounded edges are painted without ink from the native caption');
+  assert.deepEqual(photo.left, [255, 255, 255, 255], 'the uncovered area keeps its currentColor underlay');
+  const stripe = samples.find(o => o.width === 480);
+  assert.deepEqual(stripe.left, [255, 0, 0, 255]);
+  assert.deepEqual(stripe.next, [0, 0, 255, 255]);
+  const letters = samples.find(o => o.width === 600);
+  assert.ok(letters.blue > 100 && letters.green > 100 && letters.cornerAlpha === 0,
+    'the texture fills glyphs on a transparent background');
+});
