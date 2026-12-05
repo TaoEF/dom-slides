@@ -703,3 +703,91 @@ test('PPTX follows Chromium layer order and retains contiguous native groups', a
   const notes = await zip.file('ppt/notesSlides/notesSlide1.xml').async('string');
   assert.match(notes, /interleaved: 保留图层顺序/);
 });
+
+test('PPTX preserves a container label separately from its marked flex and grid children', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:680px;height:380px;position:relative;font:22px/28px Arial}
+    .layout{position:absolute;left:50px;width:400px;height:62px;align-items:center;gap:12px}
+    .marker{width:16px;height:16px;border-radius:50%;background:#e54444}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="flex-label" class="layout" style="display:flex;top:24px"><div data-el="dot" class="marker"></div>Own flex label</div>
+    <div data-el="grid-label" class="layout" style="display:grid;top:116px;grid-template-columns:16px auto"><div data-el="tile" class="marker"></div>Own grid label</div>
+    <div data-el="both-labels" class="layout" style="display:flex;top:220px"><span data-el="control">I</span>Separate labels</div>
+    <div data-el="comment-label" class="layout" style="display:flex;top:310px"><div class="marker"></div>Own<!-- author --> label</div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  for (const [name, expected, mark] of [
+    ['flex-label', 'Own flex label', 'dot'], ['grid-label', 'Own grid label', 'tile'],
+    ['both-labels', 'Separate labels', 'control'],
+  ]) {
+    const group = slide.groups.find(node => node.name === name);
+    assert.equal(group.children.length, 2);
+    const own = slide.leaves.find(node => node.name === name);
+    assert.equal(own.text, expected);
+    assert.ok(slide.leaves.find(node => node.name === mark));
+    if (name !== 'both-labels') assert.match(own.xml, /<a:off[^>]*x="742950"/);
+  }
+  assert.equal(slide.leaves.filter(o => o.text === 'I').length, 1);
+  const commentLabel = slide.leaves.find(node => node.name === 'comment-label' && node.text);
+  assert.equal(commentLabel.text, 'Own label');
+  assert.match(commentLabel.xml, /<a:off[^>]*x="742950"/);
+
+});
+
+test('PPTX paints positioned content above in-flow content on pages with no explicit z-index', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:600px;height:360px}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="positioned-front" style="position:absolute;left:30px;top:30px;width:100px;height:80px;background:#e84842"></div>
+    <div data-el="flow-back" style="margin-left:70px;margin-top:45px;width:100px;height:80px;background:#225dc5"></div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  assert.deepEqual(slide.leaves.map(node => node.name), ['flow-back', 'positioned-front']);
+});
+
+test('PPTX keeps ordinary round, off-center and reflected pictures native', async () => {
+  const picture = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="250" height="200" fill="#fb5934"/><rect x="250" width="150" height="200" fill="#2159ae"/></svg>');
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:640px;height:360px;position:relative}
+    img{position:absolute;width:150px;height:150px}
+  </style><main data-stage><section data-artboard="p1">
+    <img src="${picture}" data-el="round-right" style="left:50px;top:30px;border-radius:23px;object-fit:cover;object-position:right center">
+    <img src="${picture}" data-el="flipped" style="left:270px;top:30px;transform:scaleX(-1);object-fit:fill">
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const rounded = slide.leaves.find(node => node.name === 'round-right');
+  const flipped = slide.leaves.find(node => node.name === 'flipped');
+  assert.equal(rounded.kind, 'pic');
+  assert.match(rounded.xml, /<a:srcRect[^>]*l="50000"[^>]*r="0"/);
+  assert.match(rounded.xml, /<a:prstGeom[^>]*prst="roundRect".*name="adj" fmla="val 15333"/s);
+  assert.equal(flipped.kind, 'pic');
+  assert.match(flipped.xml, /<a:xfrm[^>]*flipH="1"/);
+});
+
+test('PPTX isolated gradient labels exclude separately exported markers', async () => {
+  const {xml, zip} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:560px;height:300px;position:relative}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="gradient-row" style="position:absolute;left:20px;top:20px;display:flex;align-items:center;gap:12px;width:420px;height:60px;font:700 38px/50px Arial;background-image:linear-gradient(#135bab,#b62d6a);background-clip:text;color:transparent">
+      <span data-el="independent-dot" style="width:20px;height:20px;background:red;border-radius:50%;opacity:.5"></span>Gradient label
+    </div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  assert.equal(slide.leaves.find(node => node.name === 'gradient-row').kind, 'pic');
+  assert.equal(slide.leaves.find(node => node.name === 'independent-dot').kind, 'sp');
+  const png = Object.values(zip.files).find(file => /^ppt\/media\/.*\.png$/.test(file.name));
+  const data = await png.async('base64');
+  const alpha = await xmlPage(page => page.evaluate(async encoded => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + encoded;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return ctx.getImageData(img.width * 10 / 420, img.height / 2, 1, 1).data[3];
+  }, data));
+  assert.equal(alpha, 0, 'the native dot is not duplicated into the label image');
+});

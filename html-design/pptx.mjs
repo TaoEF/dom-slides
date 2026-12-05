@@ -1,5 +1,5 @@
 // Browser geometry is the source of truth; text and images remain native PPTX objects.
-export function collectEditableSlide(board, paintOrder) {
+export function collectEditableSlide(board, { paintOrder, layering } = {}) {
   const origin = board.getBoundingClientRect();
   const items = [], warnings = [], sources = [];
   const emit = (node, item) => { items.push(item); sources.push(node); };
@@ -27,6 +27,19 @@ export function collectEditableSlide(board, paintOrder) {
       return { x: g.cx - origin.left - w / 2, y: g.cy - origin.top - h / 2, w, h, rotation: (g.angle + 360) % 360, scale: g.scale, supported: true };
     }
     return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height, rotation: 0, scale: 1, supported: false };
+  };
+  const imageCrop = (w, h, pw, ph, x, y) => ({
+    l: x * (pw - w) / pw, t: y * (ph - h) / ph,
+    r: (1 - x) * (pw - w) / pw, b: (1 - y) * (ph - h) / ph,
+  });
+  const imageMirror = (el, style, box) => {
+    if (box.supported || !el.matches('img') || style.transform === 'none' ||
+        style.rotate !== 'none' || style.scale !== 'none' || style.offsetPath !== 'none') return;
+    const parent = globalThis.__htmlDesignGeometry(el.parentElement);
+    const { a, b, c, d, is2D } = new DOMMatrix(style.transform);
+    if (!parent.supported || Math.abs(parent.angle) > .01 || !is2D || b || c ||
+        Math.abs(a) !== 1 || Math.abs(d) !== 1 || a * d !== -1) return;
+    return { flipH: a < 0, flipV: d < 0 };
   };
   // Parameterized arrows emit a restricted SVG command set. Custom geometry
   // keeps the same outline native, including rounded corners and repeated heads.
@@ -103,7 +116,13 @@ export function collectEditableSlide(board, paintOrder) {
     if (!hiddenOpacity.has(el)) hiddenOpacity.set(el, getComputedStyle(el).opacity === '0' || opacityHidden(el.parentElement));
     return hiddenOpacity.get(el);
   };
+  const layoutDisplays = ['flex', 'inline-flex', 'grid', 'inline-grid'];
+  const directText = el => [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+  const separateLayoutLabel = (el, style) => layoutDisplays.includes(style.display) &&
+    directText(el).length > 0 && [...el.children].some(child => child.getClientRects().length) &&
+    [...el.children].every(child => child.matches('[data-el],img,svg,canvas') || !child.textContent.trim());
   const labelledObjects = [...board.querySelectorAll('[data-el]')];
+  const markedLayoutLabels = new Set();
   const textBlocks = new Set(labelledObjects.filter(el => !el.querySelector('[data-el]')));
   // A card can contain marked objects alongside unmarked notes. Collect the
   // independent text boxes within those branches without traversing marked
@@ -120,11 +139,14 @@ export function collectEditableSlide(board, paintOrder) {
     }
   };
   for (const el of labelledObjects) {
-    if (!textBlocks.has(el) && !opacityHidden(el)) addUnmarkedTextBlocks(el);
+    if (textBlocks.has(el) || opacityHidden(el)) continue;
+    addUnmarkedTextBlocks(el);
+    // A marked child can own the decoration without owning its sibling label.
+    if (directText(el).length === 1 && separateLayoutLabel(el, getComputedStyle(el))) {
+      markedLayoutLabels.add(el);
+      textBlocks.add(el);
+    }
   }
-
-  const layoutDisplays = ['flex', 'inline-flex', 'grid', 'inline-grid'];
-  const directText = el => [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
   const splitParts = new Set();
   const partitionText = el => {
     if (directText(el).length) return;
@@ -174,6 +196,7 @@ export function collectEditableSlide(board, paintOrder) {
       right: Math.ceil(region.right), bottom: Math.ceil(region.bottom) }, origin);
     if (!hasArea(clip)) return;
     emit(el, { kind, name, shadow, index: nodeIndices.get(el), x: clip.left - origin.left, y: clip.top - origin.top,
+      hideChildren: kind === 'gradientText' && markedLayoutLabels.has(el),
       w: clip.right - clip.left, h: clip.bottom - clip.top,
       href: kind === 'gradientBackground' || kind === 'clippedBox' ? undefined : el.closest('a')?.href,
       clip: { x: clip.left + scrollX, y: clip.top + scrollY, width: clip.right - clip.left, height: clip.bottom - clip.top } });
@@ -261,7 +284,7 @@ export function collectEditableSlide(board, paintOrder) {
     const ownClip = ownsText ? readOverflowClip(el) : null;
     if (ownsText && (ownClip || !limits.rectangular || Number.isFinite(limits.left) || Number.isFinite(limits.top))) {
       const text = document.createRange();
-      text.selectNodeContents(el);
+      text.selectNodeContents(markedLayoutLabels.has(el) ? directText(el)[0] : el);
       const ink = text.getBoundingClientRect();
       const ownFits = !ownClip || (within(ink, ownClip) && (!ownClip.precise || cornersFit(ink, ownClip.precise)));
       if (hasArea(ink) && (!ownFits || !limits.fits(ink))) {
@@ -354,7 +377,8 @@ export function collectEditableSlide(board, paintOrder) {
       warnings.push(`${name}: 边框或圆角使用简化映射`);
     }
     if (cs.backgroundImage !== 'none' || cs.filter !== 'none') warnings.push(`${name}: 复杂背景或滤镜`);
-    if (!box.supported && !el.matches('svg,canvas')) warnings.push(`${name}: 不支持的变换使用外框近似`);
+    const mirror = imageMirror(el, cs, box);
+    if (!box.supported && !mirror && !el.matches('svg,canvas')) warnings.push(`${name}: 不支持的变换使用外框近似`);
     if (el.matches('[data-crop-frame="1"]')) {
       const img = el.querySelector(':scope > img[data-crop-image]');
       const actual = globalThis.__htmlDesignCropGeometry(el, globalThis.__htmlDesignGeometry);
@@ -368,12 +392,28 @@ export function collectEditableSlide(board, paintOrder) {
       if (![w,h,z,...position].every(Number.isFinite) || Math.min(w,h,z,img.naturalWidth,img.naturalHeight)<=0) throw new Error('裁切图片坐标无效');
       const fit = imageStyle.objectFit, k = (fit === 'contain' ? Math.min(w/img.naturalWidth,h/img.naturalHeight) : Math.max(w/img.naturalWidth,h/img.naturalHeight))*z;
       const pw=img.naturalWidth*k, ph=img.naturalHeight*k;
-      const crop = fit === 'contain' ? null : { l:position[0]*(pw-w)/pw, t:position[1]*(ph-h)/ph, r:(1-position[0])*(pw-w)/pw, b:(1-position[1])*(ph-h)/ph };
+      const crop = fit === 'contain' ? null : imageCrop(w, h, pw, ph, ...position);
       const radius = Math.max(0, rx/box.scale-Math.max(...inset));
       if (!geometry && corners.some(([x,y])=>x>0||y>0)) warnings.push(`${name}: 不统一的图片圆角使用矩形近似`);
       emit(img, { kind:'image', x:cx-w*box.scale/2, y:cy-h*box.scale/2, w:w*box.scale, h:h*box.scale, rotation:box.rotation, name, source:img.currentSrc||img.src, naturalWidth:img.naturalWidth,naturalHeight:img.naturalHeight, fit:crop?'crop':fit, crop, mask:geometry && radius>0 ? Math.min(.5,radius/Math.min(w,h)) : 0, maskGeometry:geometry?.type === 'ellipse' ? 'ellipse' : 'roundRect', opacity:Number(cs.opacity), href:img.closest('a')?.href });
     } else if (el.matches('img')) {
-      emit(el, { kind: 'image', ...box, name, shadow, source: el.currentSrc || el.src, naturalWidth: el.naturalWidth, naturalHeight: el.naturalHeight, fit: cs.objectFit, opacity: Number(cs.opacity), href: el.closest('a')?.href });
+      const { naturalWidth, naturalHeight } = el;
+      const cleanBox = sides.every(({ width, side }) => !width && !parseFloat(cs[`padding${side}`]));
+      const mask = cleanBox && geometry?.radius > 0 ? Math.min(.5, geometry.radius / Math.min(box.w, box.h)) : 0;
+      if (!mask && corners.some(([x, y]) => x > 0 || y > 0)) warnings.push(`${name}: 无法原生表示图片圆角`);
+      let crop;
+      if (cs.objectFit === 'cover' && cs.objectPosition !== '50% 50%') {
+        const position = cs.objectPosition.split(/\s+/);
+        const fractions = position.map(value => parseFloat(value) / 100);
+        if (cleanBox && (box.supported || mirror) && naturalWidth && naturalHeight && position.length === 2 &&
+            position.every((value, i) => /^[\d.]+%$/.test(value) && fractions[i] >= 0 && fractions[i] <= 1)) {
+          const scale = Math.max(box.w / naturalWidth, box.h / naturalHeight);
+          crop = imageCrop(box.w, box.h, naturalWidth * scale, naturalHeight * scale, ...fractions);
+        } else warnings.push(`${name}: 图片取景使用居中近似`);
+      }
+      emit(el, { kind: 'image', ...box, ...mirror, name, shadow, source: el.currentSrc || el.src,
+        naturalWidth, naturalHeight, fit: crop ? 'crop' : cs.objectFit, crop, mask,
+        maskGeometry: geometry?.type === 'ellipse' ? 'ellipse' : 'roundRect', opacity: Number(cs.opacity), href: el.closest('a')?.href });
     } else if (el.matches('svg[data-shape]')) {
       const kind = el.dataset.shape;
       const endpoints = el.dataset.shapeEndpoints?.trim().split(/\s+/).map(Number);
@@ -442,9 +482,7 @@ export function collectEditableSlide(board, paintOrder) {
     } else if (textBlocks.has(el) && el.textContent.trim()) {
       // Keep authored breaks, not the browser's width-dependent soft wraps.
       const runs = [], textItems = new Set(), lineRects = [];
-      const hasAnonymousLayoutText = layoutDisplays.includes(cs.display) && directText(el).length &&
-        [...el.children].some(child => child.getClientRects().length) &&
-        [...el.children].every(child => !child.textContent.trim());
+      const hasAnonymousLayoutText = separateLayoutLabel(el, cs);
       const keepSingleLine = splitParts.has(el) || ['inline', 'inline-block'].includes(cs.display) ||
         el.matches('h1,h2,h3,h4,h5,h6,[role="heading"],[data-text-box],a[href]') ||
         !!el.closest('header,footer') || ['nowrap', 'pre'].includes(cs.whiteSpace);
@@ -500,7 +538,9 @@ export function collectEditableSlide(board, paintOrder) {
           }
           return;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE || (node !== el && textBlocks.has(node))) return;
+        if (node.nodeType !== Node.ELEMENT_NODE || (node !== el && (textBlocks.has(node) ||
+            (markedLayoutLabels.has(el) && node.matches('[data-el]')) ||
+            (hasAnonymousLayoutText && node.matches('img,svg,canvas'))))) return;
         const nodeStyle = getComputedStyle(node);
         if (nodeStyle.display === 'none' || nodeStyle.visibility === 'hidden' || nodeStyle.opacity === '0') return;
         const options = styles(nodeStyle, el.textContent, box.scale);
@@ -556,9 +596,39 @@ export function collectEditableSlide(board, paintOrder) {
         const node = sources[i];
         return { item, node, rank: paintOrder[nodeIndices.get(node)]?.[1], i };
       });
-      if (ordered.every(entry => entry.rank !== null && entry.rank !== undefined)) {
-        ordered.sort((a, b) => a.rank - b.rank || a.i - b.i);
-        ordered.forEach(({ item, node }, i) => { items[i] = item; sources[i] = node; });
+      if (ordered.every(entry => entry.rank != null)) {
+        // For default layers, avoid reordering disjoint objects and their groups.
+        // Fix paints in conflict, otherwise keep the authored grouping order.
+        const bounds = new Map();
+        const paintBounds = node => {
+          if (!bounds.has(node)) bounds.set(node, node.getBoundingClientRect());
+          return bounds.get(node);
+        };
+        const overlapsInReverse = entries => {
+          let highestRank = -Infinity;
+          return entries.some((entry, i) => {
+            const reverses = entry.rank < highestRank;
+            highestRank = Math.max(highestRank, entry.rank);
+            return reverses && entries.slice(0, i).some(previous => previous.rank > entry.rank &&
+              hasArea(intersection(paintBounds(previous.node), paintBounds(entry.node))));
+          });
+        };
+        if (layering === 'explicit' || overlapsInReverse(ordered)) {
+          const sorted = ordered.toSorted((a, b) => a.rank - b.rank || a.i - b.i);
+          if (layering === 'implicit') for (const group of labelledObjects) {
+            if (!group.querySelector('[data-el]')) continue;
+            const authored = ordered.filter(entry => group.contains(entry.node));
+            if (authored.length < 2) continue;
+            const first = sorted.findIndex(entry => group.contains(entry.node));
+            const slice = sorted.slice(first, first + authored.length);
+            // Outside layers cannot be affected by order changes inside a contiguous group.
+            // Use authored order when its own painted objects do not conflict.
+            if (slice.every(entry => group.contains(entry.node)) && !overlapsInReverse(authored)) {
+              sorted.splice(first, authored.length, ...authored);
+            }
+          }
+          sorted.forEach(({ item, node }, i) => { items[i] = item; sources[i] = node; });
+        }
       } else warnings.push('部分对象缺少浏览器绘制顺序，保留文档顺序');
     } else warnings.push('无法对应浏览器绘制顺序，保留文档顺序');
   }
@@ -598,7 +668,7 @@ export function collectEditableSlide(board, paintOrder) {
 
 async function screenshotPaint(page, board, item) {
   const target = board.locator('*').nth(item.index);
-  const restore = await target.evaluateHandle((el, kind) => {
+  const restore = await target.evaluateHandle((el, { kind, hideChildren }) => {
     const backdrop = kind === 'gradientBackground' || kind === 'clippedBox';
     const original = new Map();
     const set = (node, property, value) => {
@@ -607,7 +677,7 @@ async function screenshotPaint(page, board, item) {
     };
     // Retain layout, clipping ancestors and transforms while isolating paint.
     for (const node of document.body.querySelectorAll('*')) {
-      if (node !== el && (backdrop || !el.contains(node))) set(node, 'visibility', 'hidden');
+      if (node !== el && (backdrop || hideChildren || !el.contains(node))) set(node, 'visibility', 'hidden');
     }
     for (const node of [document.documentElement, document.body]) set(node, 'background', 'none');
     set(el, 'visibility', 'visible');
@@ -629,7 +699,7 @@ async function screenshotPaint(page, board, item) {
         else node.setAttribute('style', style);
       }
     };
-  }, item.kind, { timeout: 30_000 });
+  }, { kind: item.kind, hideChildren: item.hideChildren }, { timeout: 30_000 });
   try {
     const png = await page.screenshot({ type: 'png', scale: 'device', omitBackground: true, fullPage: true, clip: item.clip });
     return `image/png;base64,${png.toString('base64')}`;
@@ -744,7 +814,7 @@ export async function addEditableSlide({ pptx, slide, data, page, board, context
       const sizing = ['cover', 'contain'].includes(item.fit) ? { type: item.fit, w: position.w, h: position.h } : undefined;
       // PptxGenJS calculates crop from the supplied intrinsic aspect, then uses sizing as the viewport.
       const intrinsic = sizing && item.naturalWidth ? { w: position.w, h: position.w * item.naturalHeight / item.naturalWidth } : {};
-      slide.addImage({ ...position, ...intrinsic, sizing, data: source, transparency: (1 - (item.opacity ?? 1)) * 100, altText: item.name, shadow: nativeShadow(item.shadow), hyperlink: item.href ? { url: item.href } : undefined });
+      slide.addImage({ ...position, ...intrinsic, sizing, data: source, flipH: item.flipH, flipV: item.flipV, transparency: (1 - (item.opacity ?? 1)) * 100, altText: item.name, shadow: nativeShadow(item.shadow), hyperlink: item.href ? { url: item.href } : undefined });
     }
   }
   slide.addNotes(data.warnings.length ? `以下效果采用兼容处理：\n${data.warnings.join('\n')}` : '常规文字和图片均为可编辑元素。');

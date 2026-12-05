@@ -163,17 +163,24 @@ export async function exportDocument({ html, baseUrl, title = 'design', format }
       await select(i);
       const slide = pptx.addSlide();
       const board = slides.nth(i);
-      // Most decks follow document order. Ask Chromium for its actual paint
-      // order on pages that use explicit layering, including nested contexts.
-      const usesLayers = await board.evaluate(node => [...node.querySelectorAll('*')].some(el =>
-        el.getClientRects().length && getComputedStyle(el).zIndex !== 'auto'));
+      // Positioned content participates in paint ordering even with z-index:auto.
+      const layering = await board.evaluate(node => {
+        let positioned = false;
+        for (const el of node.querySelectorAll('*')) {
+          if (!el.getClientRects().length) continue;
+          const style = getComputedStyle(el);
+          if (style.zIndex !== 'auto') return 'explicit';
+          positioned ||= style.position !== 'static';
+        }
+        return positioned ? 'implicit' : null;
+      });
       let paintOrder;
-      if (usesLayers) {
+      if (layering) {
         paintSession ||= await context.newCDPSession(page);
         const snapshot = await paintSession.send('DOMSnapshot.captureSnapshot', { computedStyles: [], includePaintOrder: true });
         paintOrder = boardPaintOrder(snapshot, i);
       }
-      const data = await board.evaluate(collectEditableSlide, paintOrder);
+      const data = await board.evaluate(collectEditableSlide, { paintOrder, layering });
       grouping.push({ owners: data.items.map(item => item.groupPath), groups: data.groups, pictures: data.items.map(item => item.crop || item.mask ? {crop:item.crop,mask:item.mask,maskGeometry:item.maskGeometry} : null) });
       await addEditableSlide({ pptx, slide, data, page, board, context, scale: (first.width / sizes[i].width) * (96 / units) });
       if (options.onSlideImage) await options.onSlideImage(i, await board.screenshot({ type: 'png', scale: 'device', animations: 'disabled' }));
