@@ -547,3 +547,340 @@ test('editor font size export scales the entire slide and its native items toget
   assert.match(shape, /<a:ext cx="3048000" cy="457200"/);
   assert.match(await zip.file('ppt/presentation.xml').async('string'), /<p:sldSz cx="7620000" cy="3810000"/);
 });
+
+test('PPTX isolates gradient paint and preserves neighboring native text, links and image shadow', async () => {
+  const {xml, zip} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:600px;height:360px;background:#eee;font:20px/28px Arial}
+    .ink{position:absolute;left:20px;top:14px;width:210px;height:60px;font:bold 40px/60px Arial;
+      background-image:linear-gradient(#ff0000,#0000ff);background-clip:text;color:transparent}
+    .banner{position:absolute;left:20px;top:100px;width:480px;height:60px;
+      background:linear-gradient(#123456,transparent);color:white;white-space:nowrap;box-shadow:8px 0 16px rgba(0,0,0,.3)}
+    .website{position:absolute;left:20px;top:200px;color:#123456}
+  </style><main data-stage><section data-artboard="p1">
+    <div style="position:absolute;left:14px;top:14px;width:78px;height:150px;background:magenta"></div>
+    <div data-el="gradient-title" class="ink">Gradient</div>
+    <img data-el="photo" src="/demos/assets/bricks.jpg"
+      style="position:absolute;left:180px;top:60px;width:260px;height:130px;box-shadow:0 18px 44px rgba(0,0,0,.6)">
+    <div data-el="case-title" class="banner">Editable case title</div>
+    <a data-el="website" class="website" href="https://example.com">example.com</a>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const gradient = slide.leaves.find(o => o.name === 'gradient-title');
+  assert.equal(gradient?.kind, 'pic');
+  assert.match(gradient.xml, /<a:off x="190500" y="133350"/);
+  assert.doesNotMatch(xml, /<a:t>Gradient<\/a:t>/);
+  const caseGroup = slide.groups.find(g => g.name === 'case-title');
+  assert.deepEqual(caseGroup.children.map(o => [o.kind, o.name]), [['pic', 'case-title-background'], ['sp', 'case-title']]);
+  assert.equal(caseGroup.children[1].text, 'Editable case title');
+  assert.match(caseGroup.children[0].xml, /<a:outerShdw[^>]*dir="60000".*<a:alpha val="30000"/s);
+  assert.match(slide.leaves.find(o => o.name === 'photo').xml, /<a:outerShdw[^>]*dir="5400000".*<a:alpha val="60000"/s);
+  assert.match(namedShape(xml, 'website'), /<a:bodyPr[^>]*wrap="none".*<a:hlinkClick/s);
+  assert.match(await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string'), /Target="https:\/\/example\.com\/"/);
+
+  const pngs = await Promise.all(Object.values(zip.files).filter(file => /^ppt\/media\/.*\.png$/.test(file.name))
+    .map(file => file.async('base64')));
+  assert.equal(pngs.length, 2);
+  const sampled = await xmlPage(page => page.evaluate(async encoded => Promise.all(encoded.map(async bits => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + bits;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const alpha = [...ctx.getImageData(0, 0, img.width, img.height).data].filter((_, i) => i % 4 === 3);
+    return { width: img.width, top: alpha[0], bottom: alpha.at(-1), painted: alpha.some(a => a > 128) };
+  })), pngs));
+  const ink = sampled.find(image => image.width === 420);
+  const background = sampled.find(image => image.width === 960);
+  assert.deepEqual(ink, { width: 420, top: 0, bottom: 0, painted: true });
+  assert.ok(background?.top > 230 && background.bottom < 5, 'gradient backdrop retains its alpha fade');
+});
+
+test('PPTX places spaced metric blocks, multitrack grid labels and decorated text at DOM offsets', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:700px;height:400px;font:20px/24px Arial}
+    .metrics{position:absolute;left:30px;top:50px;width:180px}
+    .number{margin-top:12px;font:40px/48px Arial}
+    .summary{margin:12px 0 0;font:18px/22px Arial}
+    .timeline{position:absolute;left:280px;top:50px;display:grid;grid-template-columns:80px 230px;gap:14px}
+    .tag{position:absolute;left:30px;top:250px;display:flex;gap:6px;align-items:center}
+    .marker{width:5px;height:5px;border-radius:50%;background:#f80}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="metrics" class="metrics"><div>Metric</div><div class="number">800万</div><p class="summary">First line<br>Second line</p></div>
+    <div data-el="timeline" class="timeline"><strong>2022</strong><span>First milestone</span><strong>2026</strong><span>Second milestone</span></div>
+    <div data-el="experience" class="tag"><span class="marker"></span>主要经历</div>
+    <div data-el="contents-grid" class="timeline" style="top:200px">
+      <strong>First</strong><span style="display:contents"><span>Transparent wrapper</span></span><span>Last</span>
+    </div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const position = text => {
+    const shape = slide.leaves.find(item => item.text === text);
+    assert.ok(shape, text);
+    return shape.xml.match(/<a:off[^>]*x="(\d+)" y="(\d+)"/).slice(1).map(v => Number(v) / 9525);
+  };
+  assert.deepEqual(position('Metric'), [30, 50]);
+  assert.deepEqual(position('800万'), [30, 86]);
+  assert.deepEqual(position('First lineSecond line'), [30, 146]);
+  assert.deepEqual(position('First milestone'), [374, 50]);
+  assert.deepEqual(position('Second milestone'), [374, 88]);
+  assert.deepEqual(position('主要经历'), [41, 250]);
+  assert.match(slide.leaves.find(o => o.name === 'marker').xml, /<a:off x="285750"/);
+  assert.deepEqual(slide.groups.map(group => group.name), ['metrics', 'timeline', 'experience']);
+  assert.match(namedShape(xml, 'contents-grid'), /<a:t>[^<]*Transparent wrapper[^<]*<\/a:t>/);
+});
+
+test('PPTX omits transparent ancestors and clips visible paint at the element boundary', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:640px;height:390px;font:20px/28px Arial}
+    .window{position:absolute;left:20px;top:100px;width:120px;height:92px;overflow:hidden}
+    .box{position:absolute;background:#ac5234;width:100px;height:24px}
+  </style><main data-stage><section data-artboard="p1">
+    <div style="opacity:0"><div><p data-el="hidden-child">Hidden descendant</p></div></div>
+    <div style="visibility:hidden"><p data-el="explicitly-visible" style="visibility:visible">Visible exception</p></div>
+    <div class="window">
+      <div data-el="native-clipped-rect" class="box" style="left:70px"></div>
+      <div data-el="native-within" style="position:absolute;top:27px;width:200px">OK</div>
+      <div data-el="raster-clipped-text" style="position:absolute;top:54px;left:72px;width:200px;white-space:nowrap">Long clipped text</div>
+      <div data-el="out-of-frame" class="box" style="left:140px"></div>
+    </div>
+    <div data-el="own-overflow" style="position:absolute;left:220px;top:52px;width:108px;box-sizing:border-box;border:2px solid #163452;overflow:hidden;white-space:nowrap">Self-clipped heading</div>
+    <div data-el="polygon" style="position:absolute;left:220px;top:100px;width:140px;height:100px;background:#dd5100;clip-path:polygon(0 0,100% 0,0 100%)">
+      <span data-el="masked-child">Masked label</span>
+    </div>
+    <div style="width:10px;height:10px;overflow:hidden">
+      <div data-el="positioned-outside-static-clip" class="box" style="left:260px;top:250px"></div>
+    </div>
+    <div style="position:absolute;left:410px;top:100px;width:100px;height:60px;overflow:hidden;border-radius:28px">
+      <div data-el="rounded-edge" class="box"></div>
+    </div>
+    <div style="position:absolute;left:410px;top:230px;width:100px;height:65px;overflow:hidden;rotate:30deg">
+      <div data-el="rotated-edge" class="box" style="left:-10px;top:10px"></div>
+    </div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const byName = name => slide.leaves.find(item => item.name === name);
+  for (const name of ['hidden-child','out-of-frame','masked-child']) assert.equal(byName(name), undefined, name);
+  assert.equal(byName('explicitly-visible').text, 'Visible exception');
+  const rect = byName('native-clipped-rect');
+  assert.equal(rect.kind, 'sp');
+  assert.match(rect.xml, /<a:off[^>]*x="857250" y="952500"/);
+  assert.match(rect.xml, /<a:ext[^>]*cx="476250" cy="228600"/);
+  assert.equal(byName('native-within').text, 'OK', 'an oversized text box with visible ink stays editable');
+  const clipped = byName('raster-clipped-text');
+  assert.equal(clipped.kind, 'pic');
+  assert.match(clipped.xml, /<a:ext[^>]*cx="457200"/);
+  assert.equal(byName('own-overflow').kind, 'pic');
+  assert.match(byName('own-overflow').xml, /<a:ext[^>]*cx="1028700"/);
+  assert.equal(byName('polygon').kind, 'pic');
+  assert.equal(byName('rounded-edge-background').kind, 'pic');
+  assert.equal(byName('rotated-edge-background').kind, 'pic');
+  assert.equal(byName('positioned-outside-static-clip').kind, 'sp');
+});
+
+test('PPTX follows Chromium layer order and retains contiguous native groups', async () => {
+  const {xml, zip} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:600px;height:360px}
+    .layer{position:absolute;left:30px;top:30px;width:105px;height:80px;background:#d84322}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="interleaved" style="display:contents">
+      <div data-el="high" class="layer" style="z-index:3"></div>
+      <div data-el="low" class="layer" style="z-index:1"></div>
+    </div>
+    <div data-el="middle" class="layer" style="z-index:2"></div>
+    <div data-el="same-level" class="layer" style="z-index:2"></div>
+    <div data-el="context" class="layer" style="z-index:4">
+      <div data-el="inner" class="layer" style="z-index:999"></div>
+    </div>
+    <div data-el="front" class="layer" style="z-index:5"></div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  assert.deepEqual(slide.top.map(n => n.name), ['low','middle','same-level','high','context','front']);
+  assert.deepEqual(slide.groups.map(n => n.name), ['context']);
+  assert.deepEqual(slide.groups[0].children.map(n => n.name), ['context','inner']);
+  const notes = await zip.file('ppt/notesSlides/notesSlide1.xml').async('string');
+  assert.match(notes, /interleaved: 保留图层顺序/);
+});
+
+test('PPTX preserves a container label separately from its marked flex and grid children', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:680px;height:380px;position:relative;font:22px/28px Arial}
+    .layout{position:absolute;left:50px;width:400px;height:62px;align-items:center;gap:12px}
+    .marker{width:16px;height:16px;border-radius:50%;background:#e54444}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="flex-label" class="layout" style="display:flex;top:24px"><div data-el="dot" class="marker"></div>Own flex label</div>
+    <div data-el="grid-label" class="layout" style="display:grid;top:116px;grid-template-columns:16px auto"><div data-el="tile" class="marker"></div>Own grid label</div>
+    <div data-el="both-labels" class="layout" style="display:flex;top:220px"><span data-el="control">I</span>Separate labels</div>
+    <div data-el="comment-label" class="layout" style="display:flex;top:310px"><div class="marker"></div>Own<!-- author --> label</div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  for (const [name, expected, mark] of [
+    ['flex-label', 'Own flex label', 'dot'], ['grid-label', 'Own grid label', 'tile'],
+    ['both-labels', 'Separate labels', 'control'],
+  ]) {
+    const group = slide.groups.find(node => node.name === name);
+    assert.equal(group.children.length, 2);
+    const own = slide.leaves.find(node => node.name === name);
+    assert.equal(own.text, expected);
+    assert.ok(slide.leaves.find(node => node.name === mark));
+    if (name !== 'both-labels') assert.match(own.xml, /<a:off[^>]*x="742950"/);
+  }
+  assert.equal(slide.leaves.filter(o => o.text === 'I').length, 1);
+  const commentLabel = slide.leaves.find(node => node.name === 'comment-label' && node.text);
+  assert.equal(commentLabel.text, 'Own label');
+  assert.match(commentLabel.xml, /<a:off[^>]*x="742950"/);
+
+});
+
+test('PPTX paints positioned content above in-flow content on pages with no explicit z-index', async () => {
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:600px;height:360px}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="positioned-front" style="position:absolute;left:30px;top:30px;width:100px;height:80px;background:#e84842"></div>
+    <div data-el="flow-back" style="margin-left:70px;margin-top:45px;width:100px;height:80px;background:#225dc5"></div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  assert.deepEqual(slide.leaves.map(node => node.name), ['flow-back', 'positioned-front']);
+});
+
+test('PPTX keeps ordinary round, off-center and reflected pictures native', async () => {
+  const picture = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="250" height="200" fill="#fb5934"/><rect x="250" width="150" height="200" fill="#2159ae"/></svg>');
+  const {xml} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:640px;height:360px;position:relative}
+    img{position:absolute;width:150px;height:150px}
+  </style><main data-stage><section data-artboard="p1">
+    <img src="${picture}" data-el="round-right" style="left:50px;top:30px;border-radius:23px;object-fit:cover;object-position:right center">
+    <img src="${picture}" data-el="flipped" style="left:270px;top:30px;transform:scaleX(-1);object-fit:fill">
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const rounded = slide.leaves.find(node => node.name === 'round-right');
+  const flipped = slide.leaves.find(node => node.name === 'flipped');
+  assert.equal(rounded.kind, 'pic');
+  assert.match(rounded.xml, /<a:srcRect[^>]*l="50000"[^>]*r="0"/);
+  assert.match(rounded.xml, /<a:prstGeom[^>]*prst="roundRect".*name="adj" fmla="val 15333"/s);
+  assert.equal(flipped.kind, 'pic');
+  assert.match(flipped.xml, /<a:xfrm[^>]*flipH="1"/);
+});
+
+test('PPTX isolated gradient labels exclude separately exported markers', async () => {
+  const {xml, zip} = await slideXml(`<!doctype html><style>
+    [data-artboard]{width:560px;height:300px;position:relative}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="gradient-row" style="position:absolute;left:20px;top:20px;display:flex;align-items:center;gap:12px;width:420px;height:60px;font:700 38px/50px Arial;background-image:linear-gradient(#135bab,#b62d6a);background-clip:text;color:transparent">
+      <span data-el="independent-dot" style="width:20px;height:20px;background:red;border-radius:50%;opacity:.5"></span>Gradient label
+    </div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  assert.equal(slide.leaves.find(node => node.name === 'gradient-row').kind, 'pic');
+  assert.equal(slide.leaves.find(node => node.name === 'independent-dot').kind, 'sp');
+  const png = Object.values(zip.files).find(file => /^ppt\/media\/.*\.png$/.test(file.name));
+  const data = await png.async('base64');
+  const alpha = await xmlPage(page => page.evaluate(async encoded => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + encoded;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return ctx.getImageData(img.width * 10 / 420, img.height / 2, 1, 1).data[3];
+  }, data));
+  assert.equal(alpha, 0, 'the native dot is not duplicated into the label image');
+});
+
+test('PPTX captures CSS photo fills, repeating gradients and textured glyphs independently', async () => {
+  const texture = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><path fill="#1234af" d="M0 0h50v50H0z"/><path fill="#08bd60" d="M50 0h50v50H50z"/></svg>');
+  const { xml, zip } = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:760px;height:440px;font:24px/30px Arial}
+    .banner{position:absolute;left:24px;top:20px;width:320px;height:80px;border-radius:12px;
+      background:url("${texture}") center/200px 80px no-repeat currentColor;color:white;white-space:nowrap}
+    .stripes{position:absolute;left:24px;top:125px;width:240px;height:68px;
+      background:repeating-linear-gradient(90deg,#ff0000 0 12px,#0000ff 12px 24px)}
+    .texture{position:absolute;left:24px;top:230px;width:300px;height:84px;
+      background:url("${texture}") center/100% 100%;background-clip:text;color:transparent;
+      font:bold 48px/84px Arial;text-decoration:none}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="photo-banner" class="banner">Editable white caption</div>
+    <div data-el="stripes" class="stripes"></div>
+    <a data-el="photo-ink" class="texture" href="https://example.com/texture">TEXTURE</a>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const banner = slide.groups.find(g => g.name === 'photo-banner');
+  assert.deepEqual(banner.children.map(o => [o.kind, o.name]), [['pic', 'photo-banner-background'], ['sp', 'photo-banner']]);
+  assert.equal(banner.children[1].text, 'Editable white caption');
+  assert.equal(slide.leaves.find(o => o.name === 'stripes-background')?.kind, 'pic');
+  const ink = slide.leaves.find(o => o.name === 'photo-ink');
+  assert.equal(ink?.kind, 'pic');
+  assert.match(ink.xml, /<a:hlinkClick/);
+  assert.match(await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string'), /https:\/\/example\.com\/texture/);
+  assert.doesNotMatch(xml, /<a:t>TEXTURE<\/a:t>/);
+
+  const pngs = await Promise.all(Object.values(zip.files).filter(file => /^ppt\/media\/.*\.png$/.test(file.name))
+    .map(file => file.async('base64')));
+  assert.equal(pngs.length, 3);
+  const samples = await xmlPage(page => page.evaluate(async encoded => Promise.all(encoded.map(async bits => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + bits;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const pixel = (x, y) => [...ctx.getImageData(x, y, 1, 1).data];
+    const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
+    let white = 0, blue = 0, green = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 230) continue;
+      const x = (i / 4) % img.width;
+      if (x >= 132 && x < 508 && pixels[i] > 240 && pixels[i + 1] > 240 && pixels[i + 2] > 240) white++;
+      if (pixels[i + 2] > 130 && pixels[i + 1] < 90) blue++;
+      if (pixels[i + 1] > 150 && pixels[i + 2] < 120) green++;
+    }
+    return { width: img.width, cornerAlpha: pixels[3], left: pixel(8, 36), next: pixel(36, 36), white, blue, green };
+  })), pngs));
+  const photo = samples.find(o => o.width === 640);
+  assert.ok(photo.blue > 100 && photo.green > 100 && photo.white === 0 && photo.cornerAlpha === 0,
+    'photo and rounded edges are painted without ink from the native caption');
+  assert.deepEqual(photo.left, [255, 255, 255, 255], 'the uncovered area keeps its currentColor underlay');
+  const stripe = samples.find(o => o.width === 480);
+  assert.deepEqual(stripe.left, [255, 0, 0, 255]);
+  assert.deepEqual(stripe.next, [0, 0, 255, 255]);
+  const letters = samples.find(o => o.width === 600);
+  assert.ok(letters.blue > 100 && letters.green > 100 && letters.cornerAlpha === 0,
+    'the texture fills glyphs on a transparent background');
+});
+
+test('PPTX maps bottom-aligned flex rows without inserting a line break for direct br items', async () => {
+  const { xml } = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:700px;height:750px;font:20px/28px Arial}
+    [data-el]{position:absolute;left:20px;width:440px;height:108px;padding:8px 12px;background:#f3f4f6}
+    .row{display:flex;align-items:flex-end}
+    .forced-wrap{flex-wrap:wrap}
+    .forced-wrap br{flex-basis:100%;height:0}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="one-line" class="row" style="top:20px">First <strong>bottom line</strong><br>Second line</div>
+    <div data-el="nested-break" class="row" style="top:150px"><span>First line<br>Second line</span></div>
+    <div data-el="block-break" style="top:285px">First line<br>Second line</div>
+    <div data-el="forced-wrap" class="row forced-wrap" style="top:420px"><span>First line</span><br><span>Second line</span></div>
+    <div data-el="anonymous-break" class="row" style="top:565px">First line<br>Second line</div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const text = name => slide.leaves.find(leaf => leaf.name === name && leaf.xml.includes('<p:txBody>'));
+  const paragraphs = leaf => (leaf.xml.match(/<a:p(?:\s|>)/g) || []).length;
+  const row = text('one-line');
+  assert.match(row.xml, /<a:bodyPr[^>]*wrap="none"[^>]*anchor="b"/);
+  assert.match(row.xml, /<a:rPr[^>]*b="1"[^>]*>.*?<a:t>bottom line<\/a:t>/s);
+  assert.equal(paragraphs(row), 1);
+  assert.match(row.text, /First.*bottom line.*Second line/);
+  assert.match(text('nested-break').xml, /<a:bodyPr[^>]*anchor="b"/);
+  assert.equal(paragraphs(text('nested-break')), 2);
+  assert.equal(paragraphs(text('block-break')), 2);
+  assert.equal(paragraphs(text('forced-wrap')), 2);
+  assert.equal(paragraphs(text('anonymous-break')), 2);
+});

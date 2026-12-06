@@ -7,7 +7,7 @@ owners:
   - html-design/pptx.mjs
   - html-design/src/export.js
   - html-design/export-cli.mjs
-updated: 2026-11-26
+updated: 2026-12-06
 sources:
   - path: html-design/export.mjs
     status: current
@@ -56,11 +56,15 @@ confidence: high
 
 「导出 → 下载 HTML」使用点击时的序列化 DOM，将可读取的图片、CSS（含 url() 字体和背景资源）及外部编辑器脚本内联为单文件；链接改为绝对 URL。资源读取失败、暂不支持的媒体嵌入或 CSS @import 会中止下载，避免发出表面成功但离线缺失内容的文件。普通保存与源码下载仍保持源文件引用，不承担离线打包语义。
 
-PPTX 每个文字元素对应一个可编辑文本框。普通段落开启 `wrap="square"`，不自动缩小字号或按文字撑宽；浏览器实测单行的标题、页眉页脚、编辑器文本框和行内标签使用 `wrap="none"`。以文字 Range 的行带判定富文本是否同一行，已发生换行的文本片段与紧行高下重叠的多行继续保持可重排。标题和普通行内文字保留字号，inline-block 短标签延续自动适应。多行标题继续使用可重排文本框。只保留 HTML 的显式换行（br、块段落、white-space 保留的换行），不将浏览器因当前宽度产生的软折行固化。普通空白按 CSS 合并，跨 span 保留词间空格，pre/pre-wrap/break-spaces 保留空格。富文本样式继续按 run 映射，混合字号或基线差异不能凭字符几何位置推断换行。Flex/Grid 子项会被浏览器块化，横排子项不能因此各自变成硬段落；正 column-gap 简化为词间空格，Flex column 子项保留纵向分隔。含有已标记子对象的卡片也收集其独立的未标记文本块，按文字块自身坐标导出，并避免重复发出已标记的文字。
+PPTX 每个文字元素对应一个可编辑文本框。普通段落开启 `wrap="square"`，不自动缩小字号或按文字撑宽；浏览器实测单行的标题、页眉页脚、编辑器文本框和行内标签使用 `wrap="none"`。以文字 Range 的行带判定富文本是否同一行，已发生换行的文本片段与紧行高下重叠的多行继续保持可重排。标题和普通行内文字保留字号，inline-block 短标签延续自动适应。多行标题继续使用可重排文本框。只保留 HTML 的显式换行（br、块段落、white-space 保留的换行），不将浏览器因当前宽度产生的软折行固化。普通空白按 CSS 合并，跨 span 保留词间空格，pre/pre-wrap/break-spaces 保留空格。富文本样式继续按 run 映射，混合字号或基线差异不能凭字符几何位置推断换行。Flex/Grid 子项会被浏览器块化，横排子项不能因此各自变成硬段落；正 column-gap 简化为词间空格，Flex column 子项保留纵向分隔。不换行的水平 Flex row 中，直接子 `br` 两侧已有文字且实测位于同一行时才省略这个换行。匿名文字项、嵌套文本和使用 flex-basis 主动分行的容器保留有效的显式换行。用文字 Range 确认只有一行时才关闭 PPTX 自动折行。含有已标记子对象的卡片也收集其独立的未标记文本块，按文字块自身坐标导出，并避免重复发出已标记的文字。
+
+Flex 或 Grid 容器包含一段直接文字和已独立标记的兄弟对象时，直接文字仍单独导出。兄弟对象不进入该文字内容，单行匿名文字使用浏览器实测起点。当该标签使用渐变字形需要图片回退时，图片只取标签的绘制效果，独立装饰照常导出。
 
 带 `data-pptx-font-size="editor"` 的舞台按 72 个画布单位对应 1 英寸导出 PPTX，保留编辑器字号数值及版面比例。此模式同时缩放尺寸、坐标、字号、线宽和间距。常规文档仍按 96 个单位对应 1 英寸。
 
-完全位于 `overflow:hidden/clip/scroll/auto` 祖先可见范围之外的对象在 PPTX 收集阶段跳过，避免原 HTML 中被容器遮住的形状重新出现在幻灯片上；横向与纵向分别按其 overflow 值判断。此规则只处理完全不可见对象；部分越界的祖先裁切仍是现有映射边界，不能宣称与浏览器像素一致。
+PPTX 收集时检查透明祖先的 `opacity:0`，保留 `visibility:hidden` 容器中明确恢复可见的子对象。矩形 overflow 按轴、客户端内框和定位包含块计算，完全越界对象跳过。部分裁切的纯色矩形按交集生成原生 shape；文字的实测可见范围完整时仍用可编辑文本框。多边形遮罩、被截断的内容、圆角边缘与受支持的旋转裁切由浏览器单独取样，在 PPTX 备注说明图片回退。裁切背景与独立前景对象保持分开；原生裁切图片正常路径继续保留源图和 srcRect。位于裁切边缘且超出对象边框的投影、非平面或不支持的变换仍可能近似。
+
+画板包含显式层级时，用 Chromium 绘制序号给对象排序，保留同序号对象的稳定 DOM 顺序。位置声明也可能在 `z-index:auto` 时改变默认层叠，导出在边界相交且 Chromium 顺序反转时纠正绘制顺序。无此反转的隐式层级保留既有对象顺序和组合。只有导出叶子在排序后连续的语义容器生成原生组；交错的原生对象保持层叠并分别导出，备注记录对应容器。无法对应绘制序号时使用文档顺序并给出导出备注。
 
 
 四边宽度、颜色/透明度一致且为可见实线，配合可可靠表达的统一圆角和可靠的2D旋转/正向均匀缩放几何时，容器背景与边框使用同一个原生 shape；透明背景也保留边框，无边框或全透明边框不发出冗余边线。CSS 边框位于 border-box 内，原生 stroke 的中心线内缩半边宽；圆角使用 PptxGenJS 4 的 `rectRadius`（英寸），减去内缩后写入实际 DrawingML adjustment。胶囊形保留 roundRect，不误作 ellipse；全椭圆可映射为 ellipse。
@@ -75,11 +79,17 @@ PPTX 每个文字元素对应一个可编辑文本框。普通段落开启 `wrap
 
 PptxGenJS 4 没有公开 addGroup API；生成后以真实 XML 树移动原叶子节点，JSZip 只替换对应 slide XML，图片/超链接关系和原叶子顺序、格式、坐标不变。组边界来自原生对象旋转后的可见外框（包含溢出后代），`off/ext` 与 `chOff/chExt` 初始相同，避免初始偏移或缩放；新组 ID 高于已有对象 ID。对象数或归属顺序不能核对时明确失败，不输出损坏文件。文字超链接写到 PptxGenJS rich run options，确保生成实际 relationship ID，而不是悬空引用。此分组只作用于导出文件，不新增浏览器编辑器内分组功能。
 
-文字垂直对齐按CSS布局轴映射原生top/middle/bottom：Flex row使用align-items、column使用justify-content并区分reverse的flex-start/end；常见Grid按block轴的轨道剩余空间/align-content和align-items处理。可表达的实际文字item `align-self` 优先于容器的cross-axis `align-items`；Flex column的垂直轴仍由 `justify-content` 决定。混合item位置、固定Grid轨道与轨道内对齐冲突等不能用整框anchor表达时回退顶部并写notes，不能静默居中。普通block保持顶部，不能一律居中。非对称padding+border按实际四边映射；PptxGenJS4文字margin序列化顺序为left/right/bottom/top，不能直接传CSS的top/right/bottom/left。换行/字号/旋转仍保留原生重排，分布式、多轨或竖排等复杂布局沿notes提示近似，不承诺任意CSS对齐完全一致。
+文字垂直对齐按CSS布局轴映射原生top/middle/bottom：Flex row使用align-items、column使用justify-content并区分reverse的flex-start/end；Chromium 计算值中的 flow-start/end 按同一条轴解析。常见 Grid按block轴的轨道剩余空间/align-content和align-items处理。可表达的实际文字item `align-self` 优先于容器的cross-axis `align-items`；Flex column的垂直轴仍由 `justify-content` 决定。混合item位置、固定Grid轨道与轨道内对齐冲突等不能用整框anchor表达时回退顶部并写notes，不能静默居中。普通block保持顶部，不能一律居中。非对称padding+border按实际四边映射；PptxGenJS4文字margin序列化顺序为left/right/bottom/top，不能直接传CSS的top/right/bottom/left。换行/字号/旋转仍保留原生重排，分布式、多轨或竖排等复杂布局沿notes提示近似，不承诺任意CSS对齐完全一致。
 
 原生旋转采用共用elementGeometry的未旋转border-box尺寸×累积uniform scale、实际BCR中心与累积角度；PPTX的rotate为页面方向，组本身仍identity，避免双重旋转。缩放后的字体/行高/字距、CSS padding+border映射文本margin、统一描边/圆角一并缩放，文本框不再额外加2px。图片保留cover/contain取景及实际hyperlink关系。SVG/canvas仍按既有可见截图路径，不把其已栅格化的旋转重复应用。XML回归和PDF/浏览器对照不能替代原生Office人工视觉验收。
 
+普通 `img` 在无边框及内边距时将统一圆角映射为原生图片遮罩；`object-fit:cover` 支持范围内两个百分比定位，偏心取景用完整源图与原生 srcRect 表达。未旋转祖先下的单轴 2D 镜像使用原生图片翻转属性。超出可映射范围的取景、圆角、变换有导出备注。
+
 裁切 frame 只导出一个原生 pic，内部完整 img 不重复发出；实际 CSS cover/zoom/focus 派生原图 srcRect，使用同一个全源图 relationship。窗口使用局部真实尺寸/中心、累积角度，外框背景描边与 pic 保留语义组合。统一圆角用 XML picture prstGeom=roundRect 和真实 adjustment，不使用 PptxGenJS 的 ellipse rounding 冒充；后处理按叶子顺序对应，不按重复名称匹配。PDF 直接渲染同一两层 DOM。QA 内部裁切 img 仍检查解码，但预期隐藏部分不作为页面越界；外框仍正常检查。
+
+独立文字布局以实测 DOM 坐标导出：多行 Grid 中的独立文本项、带间距且有独立排版的文字块分别生成原生文本框；连续富文本和普通段落继续在同框重排。带装饰子元素的 Flex/Grid 单行匿名文本使用实测起点，避免列表符贴住首字。浏览器实测为单行的链接保留单行和原超链接。
+
+PPTX 将用渐变或 CSS 图片填充字形的文字取样为透明 PNG，仅在导出渲染页隔离该对象。标记容器上的 CSS url 背景、普通渐变和重复渐变单独取样，保留浏览器的重复、定位与尺寸，常规文字和边框继续使用各自的原生对象。图片上的单层无扩散外投影映射为 DrawingML 阴影。多层或带扩散的阴影仍可能简化。真实稿件用浏览器参考和 Office 渲染逐页对照，另外检查文字、图片和链接关系。
 
 ## Workflows
 
