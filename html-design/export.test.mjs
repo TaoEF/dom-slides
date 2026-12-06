@@ -855,3 +855,32 @@ test('PPTX captures CSS photo fills, repeating gradients and textured glyphs ind
   assert.ok(letters.blue > 100 && letters.green > 100 && letters.cornerAlpha === 0,
     'the texture fills glyphs on a transparent background');
 });
+
+test('PPTX maps bottom-aligned flex rows without inserting a line break for direct br items', async () => {
+  const { xml } = await slideXml(`<!doctype html><style>
+    [data-artboard]{position:relative;width:700px;height:750px;font:20px/28px Arial}
+    [data-el]{position:absolute;left:20px;width:440px;height:108px;padding:8px 12px;background:#f3f4f6}
+    .row{display:flex;align-items:flex-end}
+    .forced-wrap{flex-wrap:wrap}
+    .forced-wrap br{flex-basis:100%;height:0}
+  </style><main data-stage><section data-artboard="p1">
+    <div data-el="one-line" class="row" style="top:20px">First <strong>bottom line</strong><br>Second line</div>
+    <div data-el="nested-break" class="row" style="top:150px"><span>First line<br>Second line</span></div>
+    <div data-el="block-break" style="top:285px">First line<br>Second line</div>
+    <div data-el="forced-wrap" class="row forced-wrap" style="top:420px"><span>First line</span><br><span>Second line</span></div>
+    <div data-el="anonymous-break" class="row" style="top:565px">First line<br>Second line</div>
+  </section></main>`);
+  const slide = await inspectSlide(xml);
+  const text = name => slide.leaves.find(leaf => leaf.name === name && leaf.xml.includes('<p:txBody>'));
+  const paragraphs = leaf => (leaf.xml.match(/<a:p(?:\s|>)/g) || []).length;
+  const row = text('one-line');
+  assert.match(row.xml, /<a:bodyPr[^>]*wrap="none"[^>]*anchor="b"/);
+  assert.match(row.xml, /<a:rPr[^>]*b="1"[^>]*>.*?<a:t>bottom line<\/a:t>/s);
+  assert.equal(paragraphs(row), 1);
+  assert.match(row.text, /First.*bottom line.*Second line/);
+  assert.match(text('nested-break').xml, /<a:bodyPr[^>]*anchor="b"/);
+  assert.equal(paragraphs(text('nested-break')), 2);
+  assert.equal(paragraphs(text('block-break')), 2);
+  assert.equal(paragraphs(text('forced-wrap')), 2);
+  assert.equal(paragraphs(text('anonymous-break')), 2);
+});

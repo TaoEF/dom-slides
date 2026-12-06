@@ -7,7 +7,7 @@ owners:
   - html-design/pptx.mjs
   - html-design/src/export.js
   - html-design/export-cli.mjs
-updated: 2026-12-05
+updated: 2026-12-06
 sources:
   - path: html-design/export.mjs
     status: current
@@ -56,7 +56,7 @@ confidence: high
 
 「导出 → 下载 HTML」使用点击时的序列化 DOM，将可读取的图片、CSS（含 url() 字体和背景资源）及外部编辑器脚本内联为单文件；链接改为绝对 URL。资源读取失败、暂不支持的媒体嵌入或 CSS @import 会中止下载，避免发出表面成功但离线缺失内容的文件。普通保存与源码下载仍保持源文件引用，不承担离线打包语义。
 
-PPTX 每个文字元素对应一个可编辑文本框。普通段落开启 `wrap="square"`，不自动缩小字号或按文字撑宽；浏览器实测单行的标题、页眉页脚、编辑器文本框和行内标签使用 `wrap="none"`。以文字 Range 的行带判定富文本是否同一行，已发生换行的文本片段与紧行高下重叠的多行继续保持可重排。标题和普通行内文字保留字号，inline-block 短标签延续自动适应。多行标题继续使用可重排文本框。只保留 HTML 的显式换行（br、块段落、white-space 保留的换行），不将浏览器因当前宽度产生的软折行固化。普通空白按 CSS 合并，跨 span 保留词间空格，pre/pre-wrap/break-spaces 保留空格。富文本样式继续按 run 映射，混合字号或基线差异不能凭字符几何位置推断换行。Flex/Grid 子项会被浏览器块化，横排子项不能因此各自变成硬段落；正 column-gap 简化为词间空格，Flex column 子项保留纵向分隔。含有已标记子对象的卡片也收集其独立的未标记文本块，按文字块自身坐标导出，并避免重复发出已标记的文字。
+PPTX 每个文字元素对应一个可编辑文本框。普通段落开启 `wrap="square"`，不自动缩小字号或按文字撑宽；浏览器实测单行的标题、页眉页脚、编辑器文本框和行内标签使用 `wrap="none"`。以文字 Range 的行带判定富文本是否同一行，已发生换行的文本片段与紧行高下重叠的多行继续保持可重排。标题和普通行内文字保留字号，inline-block 短标签延续自动适应。多行标题继续使用可重排文本框。只保留 HTML 的显式换行（br、块段落、white-space 保留的换行），不将浏览器因当前宽度产生的软折行固化。普通空白按 CSS 合并，跨 span 保留词间空格，pre/pre-wrap/break-spaces 保留空格。富文本样式继续按 run 映射，混合字号或基线差异不能凭字符几何位置推断换行。Flex/Grid 子项会被浏览器块化，横排子项不能因此各自变成硬段落；正 column-gap 简化为词间空格，Flex column 子项保留纵向分隔。不换行的水平 Flex row 中，直接子 `br` 两侧已有文字且实测位于同一行时才省略这个换行。匿名文字项、嵌套文本和使用 flex-basis 主动分行的容器保留有效的显式换行。用文字 Range 确认只有一行时才关闭 PPTX 自动折行。含有已标记子对象的卡片也收集其独立的未标记文本块，按文字块自身坐标导出，并避免重复发出已标记的文字。
 
 Flex 或 Grid 容器包含一段直接文字和已独立标记的兄弟对象时，直接文字仍单独导出。兄弟对象不进入该文字内容，单行匿名文字使用浏览器实测起点。当该标签使用渐变字形需要图片回退时，图片只取标签的绘制效果，独立装饰照常导出。
 
@@ -79,7 +79,7 @@ PPTX 收集时检查透明祖先的 `opacity:0`，保留 `visibility:hidden` 容
 
 PptxGenJS 4 没有公开 addGroup API；生成后以真实 XML 树移动原叶子节点，JSZip 只替换对应 slide XML，图片/超链接关系和原叶子顺序、格式、坐标不变。组边界来自原生对象旋转后的可见外框（包含溢出后代），`off/ext` 与 `chOff/chExt` 初始相同，避免初始偏移或缩放；新组 ID 高于已有对象 ID。对象数或归属顺序不能核对时明确失败，不输出损坏文件。文字超链接写到 PptxGenJS rich run options，确保生成实际 relationship ID，而不是悬空引用。此分组只作用于导出文件，不新增浏览器编辑器内分组功能。
 
-文字垂直对齐按CSS布局轴映射原生top/middle/bottom：Flex row使用align-items、column使用justify-content并区分reverse的flex-start/end；常见Grid按block轴的轨道剩余空间/align-content和align-items处理。可表达的实际文字item `align-self` 优先于容器的cross-axis `align-items`；Flex column的垂直轴仍由 `justify-content` 决定。混合item位置、固定Grid轨道与轨道内对齐冲突等不能用整框anchor表达时回退顶部并写notes，不能静默居中。普通block保持顶部，不能一律居中。非对称padding+border按实际四边映射；PptxGenJS4文字margin序列化顺序为left/right/bottom/top，不能直接传CSS的top/right/bottom/left。换行/字号/旋转仍保留原生重排，分布式、多轨或竖排等复杂布局沿notes提示近似，不承诺任意CSS对齐完全一致。
+文字垂直对齐按CSS布局轴映射原生top/middle/bottom：Flex row使用align-items、column使用justify-content并区分reverse的flex-start/end；Chromium 计算值中的 flow-start/end 按同一条轴解析。常见 Grid按block轴的轨道剩余空间/align-content和align-items处理。可表达的实际文字item `align-self` 优先于容器的cross-axis `align-items`；Flex column的垂直轴仍由 `justify-content` 决定。混合item位置、固定Grid轨道与轨道内对齐冲突等不能用整框anchor表达时回退顶部并写notes，不能静默居中。普通block保持顶部，不能一律居中。非对称padding+border按实际四边映射；PptxGenJS4文字margin序列化顺序为left/right/bottom/top，不能直接传CSS的top/right/bottom/left。换行/字号/旋转仍保留原生重排，分布式、多轨或竖排等复杂布局沿notes提示近似，不承诺任意CSS对齐完全一致。
 
 原生旋转采用共用elementGeometry的未旋转border-box尺寸×累积uniform scale、实际BCR中心与累积角度；PPTX的rotate为页面方向，组本身仍identity，避免双重旋转。缩放后的字体/行高/字距、CSS padding+border映射文本margin、统一描边/圆角一并缩放，文本框不再额外加2px。图片保留cover/contain取景及实际hyperlink关系。SVG/canvas仍按既有可见截图路径，不把其已栅格化的旋转重复应用。XML回归和PDF/浏览器对照不能替代原生Office人工视觉验收。
 

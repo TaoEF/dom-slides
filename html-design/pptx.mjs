@@ -72,8 +72,8 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
     const anchor = (value, reversed = false) => {
       value = value.replace(/^(?:safe|unsafe) /, '');
       if (value === 'center') return 'middle';
-      if (value === 'flex-start') return reversed ? 'bottom' : 'top';
-      if (value === 'flex-end') return reversed ? 'top' : 'bottom';
+      if (value === 'flex-start' || value === 'flow-start') return reversed ? 'bottom' : 'top';
+      if (value === 'flex-end' || value === 'flow-end') return reversed ? 'top' : 'bottom';
       return ['end', 'self-end'].includes(value) ? 'bottom' : 'top';
     };
     const itemStyles = [...textItems].map(item => item === el ? null : getComputedStyle(item));
@@ -486,10 +486,31 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
       // Keep authored breaks, not the browser's width-dependent soft wraps.
       const runs = [], textItems = new Set(), lineRects = [];
       const hasAnonymousLayoutText = separateLayoutLabel(el, cs);
-      const keepSingleLine = splitParts.has(el) || ['inline', 'inline-block'].includes(cs.display) ||
+      const measureFlexBreak = ['flex', 'inline-flex'].includes(cs.display) &&
+        cs.flexDirection === 'row' && cs.flexWrap === 'nowrap' && cs.writingMode === 'horizontal-tb' &&
+        near(box.rotation, 0) && [...el.children].some(child => child.tagName === 'BR');
+      const keepSingleLine = measureFlexBreak ||
+        splitParts.has(el) || ['inline', 'inline-block'].includes(cs.display) ||
         el.matches('h1,h2,h3,h4,h5,h6,[role="heading"],[data-text-box],a[href]') ||
         !!el.closest('header,footer') || ['nowrap', 'pre'].includes(cs.whiteSpace);
       const textRange = keepSingleLine || hasAnonymousLayoutText ? document.createRange() : null;
+      const lineHeight = (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2) * box.scale;
+      const adjacentTextRect = (node, before) => {
+        const step = before ? 'previousSibling' : 'nextSibling';
+        let sibling = node[step];
+        while (sibling && (sibling.nodeType === Node.COMMENT_NODE ||
+          (sibling.nodeType === Node.TEXT_NODE && !sibling.textContent.trim()))) sibling = sibling[step];
+        if (sibling?.nodeType === Node.ELEMENT_NODE) {
+          const text = document.createTreeWalker(sibling, NodeFilter.SHOW_TEXT, candidate =>
+            candidate.textContent.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+          sibling = before ? text.lastChild() : text.firstChild();
+        }
+        if (!sibling?.textContent.trim() || getComputedStyle(sibling.parentElement).visibility !== 'visible' ||
+            opacityHidden(sibling.parentElement)) return null;
+        textRange.selectNodeContents(sibling);
+        const rects = [...textRange.getClientRects()].filter(rect => rect.width && rect.height);
+        return before ? rects.at(-1) : rects[0];
+      };
       let wrappedRun = false;
       let lastKey = null, pendingSpace = null, pendingBlockBreak = false;
       const baseStyle = styles(cs, el.textContent, box.scale);
@@ -548,6 +569,14 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
         if (nodeStyle.display === 'none' || nodeStyle.visibility === 'hidden' || nodeStyle.opacity === '0') return;
         const options = styles(nodeStyle, el.textContent, box.scale);
         if (node.tagName === 'BR') {
+          if (measureFlexBreak && node.parentElement === el) {
+            const before = adjacentTextRect(node, true);
+            const after = adjacentTextRect(node, false);
+            // Bare text can still share an anonymous flex item across a br.
+            // Omit the break only when the rendered text stays in one band.
+            if (before && after && before.bottom > after.top && after.bottom > before.top &&
+                Math.abs(before.top - after.top) < lineHeight * .8) return;
+          }
           if (pendingBlockBreak) lineBreak(options);
           lineBreak(options, true);
           return;
@@ -565,7 +594,6 @@ export function collectEditableSlide(board, { paintOrder, layering } = {}) {
       visit(el);
       // Rich runs on one line can have distinct top and bottom metrics. Use
       // the shared vertical band, while leaving wrapped boxes and breaks native.
-      const lineHeight = (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2) * box.scale;
       const tops = lineRects.map(r => r.top);
       const oneVisualLine = lineRects.length === 1 || (lineRects.length > 1 && !wrappedRun &&
         near(box.rotation, 0) && cs.writingMode === 'horizontal-tb' &&
