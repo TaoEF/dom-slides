@@ -56,7 +56,7 @@ function patch(html, edits) {
   for (const e of edits.sort((a, b) => b.start - a.start)) html = html.slice(0, e.start) + e.text + html.slice(e.end);
   return html;
 }
-function counters(doc) {
+export function counters(doc) {
   const result = { 'data-page-seq': Number(attr(doc.stage, 'data-page-seq')) || 0, 'data-element-seq': Number(attr(doc.stage, 'data-element-seq')) || 0 };
   for (const n of doc.nodes) {
     result['data-page-seq'] = Math.max(result['data-page-seq'], Number(attr(n, 'data-artboard')?.match(/^p(\d+)$/)?.[1]) || 0);

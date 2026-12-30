@@ -10,6 +10,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { parse } from "parse5";
+import { isPageBatch, stagePages, validatePageBatch } from "./runtime-pages.mjs";
 import { browserOptions } from "./export.mjs";
 import {
   createResourceServer,
@@ -61,6 +62,7 @@ export function validatePatch(request) {
     request.operations.length > 32
   )
     throw new Error("Expected revision and 1–32 operations.");
+  if (isPageBatch(request.operations)) return validatePageBatch(request.operations);
   const used = new Set();
   for (const op of request.operations) {
     const variants = {
@@ -380,18 +382,17 @@ export async function applySession(sessionFile, request) {
       throw new Error("Runtime requires UTF-8 HTML.");
     if (s.revision !== request.revision)
       throw new Error("Work-copy revision conflict.");
-    const result = await render(
-      s.snapshot,
-      new URL(session.path, origin).href,
-      "patch",
-      request.operations,
-    );
-    const next = sourceChanges(
-        s.snapshot.toString("utf8"),
-        request.operations,
-        result.changes,
-      ),
-      revision = revisionOf(next);
+    const url = new URL(session.path, origin).href;
+    const html = s.snapshot.toString("utf8");
+    let result, next;
+    if (isPageBatch(request.operations)) {
+      ({ result, next } = await stagePages(html, request.operations,
+        source => render(Buffer.from(source), url, "inspect", {})));
+    } else {
+      result = await render(s.snapshot, url, "patch", request.operations);
+      next = sourceChanges(html, request.operations, result.changes);
+    }
+    const revision = revisionOf(next);
     await status();
     if (revisionOf(await readFile(work)) !== s.revision)
       throw new Error("Work copy changed during measurement.");
@@ -412,6 +413,7 @@ export async function applySession(sessionFile, request) {
         documentRevision: session.revision,
       },
       changes: result.changes.map(({ text, style, designText, ...r }) => r),
+      ...(result.order && { order: result.order }),
       affected: result.affected,
       affectedTruncated: result.affectedTruncated,
       impactCoverage: result.impactCoverage,

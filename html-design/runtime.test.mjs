@@ -10,6 +10,9 @@ import {
   validatePatch,
 } from "./runtime.mjs";
 import { createPreviewServer } from "./server.mjs";
+import { page, text, image, stack } from "./create.mjs";
+import { inspectHTML, reviewDiff } from "./review-html.mjs";
+import JSZip from "jszip";
 let root, server, origin;
 const html = `<!doctype html><html><head><style data-design>:root { --brand: #123456; }</style><style>body{margin:0}[data-artboard]{position:relative;box-sizing:border-box;width:800px;height:450px;background:#fff}p{font:24px/32px Arial;color:var(--brand)}[data-artboard=p2]{width:500px;height:700px}</style></head><body><!-- keep comment and whitespace --><main data-stage><section data-artboard="p1"><p data-el="title">Original &amp; plain</p><p data-el="rich"><b>Bold</b> keep</p><p data-el="other" style="color: red; width: 300px;">Other</p></section><section data-artboard="p2"><p data-el="second">Second</p></section></main><script>document.querySelector('p').textContent='executed'</script></body></html>`;
 before(async () => {
@@ -24,8 +27,8 @@ after(async () => {
   });
   await rm(root, { recursive: true, force: true });
 });
-async function request(action, body) {
-  const res = await fetch(`${origin}/__html-design/document/ai/${action}`, {
+async function request(action, body, prefix = "ai/") {
+  const res = await fetch(`${origin}/__html-design/document/${prefix}${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -54,6 +57,94 @@ async function session(name, source = html) {
   return { file, sessionFile, s };
 }
 const patch = (revision, operations) => ({ revision, operations });
+test("page insertions inherit sizes, stay local to review and keep IDs after undo", async () => {
+  const original = html.replace("data-stage>", 'data-stage data-page-seq="9">')
+    .replace("</section><section", "</section>\n<!-- boundary -->\n<section");
+  const { s, sessionFile, file } = await session("pages-insert", original);
+  const staged = await applySession(sessionFile, patch(s.revision, [
+    { op: "insertPage", position: 1, title: 'Start < & "' },
+    { op: "insertPage", position: 3, page: page("Card", [
+      stack("card", [text("title", "New")], [0,0,24,8]),
+    ], { grid: {} }) },
+    { op: "insertPage" },
+  ]));
+  assert.deepEqual(staged.order, ["p10","p1","p11","p2","p12"]);
+  assert.equal(staged.committed, false);
+  assert.equal(await readFile(file, "utf8"), original);
+  const next = await readFile(s.workFile, "utf8");
+  assert.match(next, /data-el="p11-card-title"/);
+  assert.ok(next.includes("<!-- boundary -->"));
+  const scan = await inspectFile(s.workFile);
+  assert.equal(scan.pages[0].title, 'Start < & "');
+  assert.deepEqual(scan.pages.map(p => [p.width,p.height]), [[800,450],[800,450],[800,450],[500,700],[500,700]]);
+  await assert.rejects(applySession(sessionFile, patch(s.revision, [{ op: "deletePage", pageId: "p2" }])), /revision conflict/);
+  const done = await request("commit", { ...s, html: next });
+  assert.deepEqual(done.review.items.map(i => i.kind), ["added","added","added"]);
+  const owner = await request("open", { path: s.path, revision: done.revision }, "");
+  await request("review/undo", { path: s.path, revision: done.revision, generation: done.review.generation, scope: "p12", token: owner.token }, "");
+  const restored = await readFile(file, "utf8");
+  assert.deepEqual(inspectHTML(restored).ids, ["p10","p1","p11","p2"]);
+  assert.match(restored, /data-page-seq="12"/);
+});
+
+test("moving, appending and deleting preserve manual sources, order and editable PPTX", async () => {
+  const original = html.replace("[data-artboard=p2]{width:500px;height:700px}", "")
+    .replace('data-artboard="p2"', 'data-artboard="p2" data-mode="artboard" data-flow-style="margin:0"')
+    .replace("</main>", '<section data-artboard="p7"><p data-el="old">Removed</p></section></main>');
+  const { s, sessionFile } = await session("pages-reorder", original);
+  const noop = await applySession(sessionFile, patch(s.revision, [{ op: "movePage", pageId: "p1", position: 1 }]));
+  assert.equal(noop.source.revision, s.revision);
+  const result = await applySession(sessionFile, patch(s.revision, [
+    { op: "deletePage", pageId: "p7" },
+    { op: "insertPage", page: page("End", [text("heading", "Third")]) },
+    { op: "movePage", pageId: "p1", position: 3 },
+    { op: "movePage", pageId: "p1", position: 2 },
+  ]));
+  assert.deepEqual(result.order, ["p2","p1","p8"]);
+  const next = await readFile(s.workFile, "utf8");
+  assert.equal(reviewDiff(original, next).scope, "document");
+  assert.ok(next.includes(original.match(/<section data-artboard="p2".*?<\/section>/)[0]));
+  assert.ok(!next.includes("Removed"));
+  assert.ok(next.endsWith(original.slice(original.indexOf("</main>"))));
+  const response = await fetch(origin + "/__html-design/export/pptx", {
+    method: "POST", headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({ html: next, baseUrl: origin + s.path, title: "Order" }),
+  });
+  if (!response.ok) assert.fail(await response.text());
+  const zip = await JSZip.loadAsync(await response.arrayBuffer());
+  for (const [i, value] of ["Second", "Original", "Third"].entries())
+    assert.ok((await zip.file("ppt/slides/slide" + (i + 1) + ".xml").async("string")).includes(value));
+});
+
+test("invalid page operations reject the whole batch without changing either file", async () => {
+  const { s, sessionFile, file } = await session("pages-invalid");
+  const del = pageId => ({ op: "deletePage", pageId });
+  for (const ops of [
+    [del("p1"), del("p2")], [del("p2"), del("missing")],
+    [{ op: "insertPage", position: 4 }], [{ op: "movePage", pageId: "p1", position: 0 }],
+    [{ op: "insertPage", page: page("Bad", [image("x", "missing.png")]) }],
+    [{ op: "insertPage", page: () => "<script>bad</script>" }],
+    [{ op: "insertPage", html: "<script>bad</script>" }],
+    [del("p2"), { op: "replaceText", pageId: "p1", elementId: "title", text: "X" }],
+  ]) {
+    await assert.rejects(applySession(sessionFile, patch(s.revision, ops)));
+    assert.equal(await readFile(s.workFile, "utf8"), html);
+    assert.equal(await readFile(file, "utf8"), html);
+  }
+});
+
+test("deleting the highest page preserves its sequence for the next apply and supports local undo", async () => {
+  const { s, sessionFile, file } = await session("pages-delete");
+  const r = await applySession(sessionFile, patch(s.revision, [{ op: "deletePage", pageId: "p2" }]));
+  const removed = await readFile(s.workFile, "utf8");
+  assert.deepEqual(reviewDiff(html, removed).items.map(i => [i.id, i.kind]), [["p2","deleted"]]);
+  const appended = await applySession(sessionFile, patch(r.source.revision, [{ op: "insertPage" }]));
+  assert.deepEqual(appended.order, ["p1","p3"]);
+  const done = await request("commit", { ...s, html: await readFile(s.workFile, "utf8") });
+  const owner = await request("open", { path: s.path, revision: done.revision }, "");
+  await request("review/undo", { path: s.path, revision: done.revision, generation: done.review.generation, scope: "p2", token: owner.token }, "");
+  assert.deepEqual(inspectHTML(await readFile(file, "utf8")).ids, ["p1","p2","p3"]);
+});
 test("inspect saved DOM returns stable scope, real dimensions, declared vs computed evidence and no content scripts", async () => {
   const file = path.join(root, "inspect.html");
   await writeFile(file, html);

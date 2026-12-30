@@ -101,6 +101,48 @@ facts, no next-tool instructions. `source` returns previous/new work revision
 and original documentRevision. Exit0=ok/applied/no-op,2=issues/incomplete,
 1=invalid request/conflict/execution failure. Output schemaVersion1.
 
+## 页面操作
+
+同样使用 `applySession(sessionFile, request)` 或 `runtime-cli.mjs apply`，只修改协作工作副本。不要重新生成整份文件。先 inspect 核对目标页面 ID 与 revision。页面操作独立成批，最多 32 条，按数组顺序计算，不能与改字、样式、尺寸或变量混在同一批。
+
+```json
+{
+  "revision": "<当前工作副本的 SHA-256>",
+  "operations": [
+    {"op":"insertPage","position":2,"title":"新增内容"},
+    {"op":"insertPage","title":"附录"},
+    {"op":"movePage","pageId":"p3","position":1},
+    {"op":"deletePage","pageId":"p2"}
+  ]
+}
+```
+
+上例假设初始顺序 p1、p2、p3 且最大历史编号为 3，结果 `order` 为 p3、p1、p4、p5。
+
+- `position` 从 1 开始，表示这一步完成后目标所在的页码。插入省略位置表示追加，省略标题为“未命名页面”。空白页继承前一页尺寸，在首位插入则参考原首页。新页使用 flow。
+- 移动或删除用这一批开始时已存在的 `pageId`。移动只改变文档顺序，永久 ID 与正文中的手写页码保持原样。新增页 ID 从 `changes` 取得，下次 apply 可用。每步均保留 1–100 页，越界、失效 ID、混用普通操作、错误资源或版本冲突整批拒写。
+- `order` 给出最终顺序，`changes` 的 previousPosition / position 对应每步操作的前后位置。`impactCoverage: "page-order"` 的 affected 只反映页面位置或存在性变化。依赖 :nth-child 的 CSS、共享样式、跨页引用可能受影响，提交前仍应 inspect 和 QA。
+- 只有 Node 调用可传 [新建 API](authoring.md) 的 `page(...)` 结果，代替 title。可复用已有设计稿的 class、变量与资源，网格在该页上声明。旧稿没有生成器的默认样式时，需使用已有 class 提供文字、行列及图片样式。不会注入全局 CSS。JSON 不接受函数或任意 HTML。
+
+```js
+import { applySession } from './html-design/runtime.mjs';
+import { page, text } from './html-design/create.mjs';
+
+// sessionFile 和 revision 分别来自协作 session 和当前工作副本。
+const result = await applySession(sessionFile, {
+  revision,
+  operations: [{
+    op: 'insertPage', position: 2,
+    page: page('章节', [
+      text('title', '下一步', [0,2,20,4], 'h1'),
+    ], { grid: { margin: [64,48], gutter: [16,12] } }),
+  }],
+});
+console.log(result.order, result.source.revision);
+```
+
+插入和删除一般可逐页接受或放弃。已有页相对顺序变化、共享脚本或样式变化等沿用文档级审阅，整稿撤回仍需明确确认。
+
 ## Size contract
 
 Explicit page sizing uses integer border-box CSS px1–4096, matching current
