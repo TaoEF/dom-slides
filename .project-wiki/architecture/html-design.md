@@ -6,8 +6,12 @@ owners:
   - html-design/src/
   - html-design/server.mjs
   - html-design/build.mjs
-updated: 2026-10-30
+updated: 2026-12-30
 sources:
+  - path: html-design/create.mjs
+    status: current
+  - path: html-design/create.test.mjs
+    status: current
   - path: PRODUCT.md
     status: current
   - path: README.md
@@ -38,6 +42,8 @@ confidence: high
 
 
 ## Source Of Truth
+
+新稿可用 `html-design/create.mjs` 从普通 JS 函数生成静态 HTML，或直接手写。页级可选 Grid 用零基格坐标编译为 CSS Grid，横纵排用 Flex。页面与容器路径决定 data-el，不保存组件实例表、生成脚本或网格模型。生成后以 HTML 为准，编辑、手动切换和导出不依赖生成入口。已有文件拒绝覆盖。见 [新建说明](../../html-design/references/authoring.md) 和 `node --test html-design/create.test.mjs`。
 
 `html-design/src/` 是编辑器源码；`build.mjs` 通过 esbuild 输出 IIFE 到 `html-design/editor.js`。`server.mjs` 提供静态预览与本地 API；`documents.mjs` 管理文档；`export.mjs` 与 `pptx.mjs` 负责导出。
 
