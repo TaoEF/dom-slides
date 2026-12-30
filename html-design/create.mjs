@@ -35,16 +35,20 @@ function placement(grid, box, id) {
   return ` style="grid-column:${x + 1}/span ${w};grid-row:${y + 1}/span ${h}"`;
 }
 
+// Only accept the appropriate factory results, never arbitrary callbacks.
+const elementRenderers = new WeakSet();
+const pageRenderers = new WeakSet();
+
 function render(children, parent, ids, grid) {
   if (!Array.isArray(children)) throw new Error(`${parent}: expected an array of children`);
   return Array.from(children, child => {
-    if (typeof child !== 'function') throw new Error(`${parent}: invalid child`);
+    if (!elementRenderers.has(child)) throw new Error(`${parent}: expected an element, call your component function first`);
     return child(parent, ids, grid);
   }).join('\n');
 }
 
 function element(key, tag, content, box, extraClass = '') {
-  return (parent, ids, grid) => {
+  const make = (parent, ids, grid) => {
     const names = key.trim().split(/\s+/);
     if (!names.every(n => name.test(n))) throw new Error(`Invalid element key: ${key}`);
     const id = parent + '-' + names[0];
@@ -55,6 +59,8 @@ function element(key, tag, content, box, extraClass = '') {
     const body = tag === 'div' ? render(content, id, ids, null) : content;
     return `<${tag} ${attrs}>${body}</${tag}>`;
   };
+  elementRenderers.add(make);
+  return make;
 }
 
 export function text(key, value, box, tag = 'p') {
@@ -71,7 +77,7 @@ export const stack = (key, children, box) => element(key, 'div', children, box, 
 export const group = (key, children, box) => element(key, 'div', children, box);
 
 export function page(title, children, { className = '', grid } = {}) {
-  return (id, ids, defaults, size) => {
+  const make = (id, ids, defaults, size) => {
     if (typeof title !== 'string' || !title.trim()) throw new Error(`${id}: missing page title`);
     const g = layout(grid === undefined ? defaults : grid, size);
     const attrs = g ? ` style="${g.style}"` : '';
@@ -79,6 +85,8 @@ export function page(title, children, { className = '', grid } = {}) {
 ${render(children, id, ids, g)}
 </section>`;
   };
+  pageRenderers.add(make);
+  return make;
 }
 
 export async function createDeck(file, { title, pages, size = [1280, 720], grid = false, tokens = {}, css = '', lang = 'zh-CN' }) {
@@ -92,7 +100,10 @@ export async function createDeck(file, { title, pages, size = [1280, 720], grid 
   }).join('\n');
   if (/<\/style/i.test(vars + css)) throw new Error('Unexpected style closing tag');
   const ids = new Set();
-  const boards = Array.from(pages, (make, i) => make('p' + (i + 1), ids, grid, size));
+  const boards = Array.from(pages, (make, i) => {
+    if (!pageRenderers.has(make)) throw new Error(`pages[${i}]: expected page(...)`);
+    return make('p' + (i + 1), ids, grid, size);
+  });
   const editor = await readFile(new URL('./editor.js', import.meta.url), 'utf8');
   const html = `<!DOCTYPE html>
 <html lang="${escape(lang)}"><head><meta charset="utf-8">

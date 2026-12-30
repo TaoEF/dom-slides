@@ -29,7 +29,7 @@ await createDeck('study.html', {
   css: `
     .header{justify-content:space-between;color:var(--accent)}
     .content{gap:24px}
-    .title{font-size:64px;line-height:1.1}
+    .title{font-size:64px;line-height:1.3}
     .body{font-size:26px;line-height:1.5}
   `,
   pages: [

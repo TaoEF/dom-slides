@@ -40,6 +40,9 @@ test('invalid layouts fail before writing with a useful reason', async t => {
   const attempt = overrides => createDeck(file, { title: 'X', pages: [page('one', [])], ...overrides });
   await assert.rejects(attempt({ size: [4097, 20] }), /size/);
   await assert.rejects(attempt({ tokens: { x: '</style>' } }), /style/);
+  await assert.rejects(attempt({ pages: [text('title', 'No board')] }), /expected page/);
+  await assert.rejects(attempt({ pages: [page('one', [() => text('a', 'hi')])] }), /expected an element/);
+  await assert.rejects(attempt({ pages: [page('one', [page('nested', [])])] }), /expected an element/);
   for (const grid of [{ cols: 8 }, { columns: 0 }, { rows: 1.5 }, { margin: [640, 0] }, { gutter: [0, 48] }, { margin: [-1, 0] }])
     await assert.rejects(attempt({ grid }), /grid/i);
   for (const box of [[0,0,25,3], [1,15,1,2], [0,0,0,1], [-1,0,1,1], [0.5,0,1,2], undefined])
