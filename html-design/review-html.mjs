@@ -56,7 +56,7 @@ function patch(html, edits) {
   for (const e of edits.sort((a, b) => b.start - a.start)) html = html.slice(0, e.start) + e.text + html.slice(e.end);
   return html;
 }
-function counters(doc) {
+export function counters(doc) {
   const result = { 'data-page-seq': Number(attr(doc.stage, 'data-page-seq')) || 0, 'data-element-seq': Number(attr(doc.stage, 'data-element-seq')) || 0 };
   for (const n of doc.nodes) {
     result['data-page-seq'] = Math.max(result['data-page-seq'], Number(attr(n, 'data-artboard')?.match(/^p(\d+)$/)?.[1]) || 0);
@@ -77,6 +77,41 @@ export function preserveCounters(html, ...sources) {
   }
   return patch(html, edits);
 }
+// Map the missing page's position through the unchanged markup between its
+// nearest shared neighbours. Page bodies can change length independently.
+function insertionOffset(target, reference, id) {
+  const i = reference.ids.indexOf(id);
+  const previous = reference.ids.slice(0, i).reverse().find(x => target.byId.has(x));
+  const next = reference.ids.slice(i + 1).find(x => target.byId.has(x));
+  function gaps(doc) {
+    const start = previous ? doc.byId.get(previous).sourceCodeLocation.endOffset : doc.stage.sourceCodeLocation.startTag.endOffset;
+    const end = next ? doc.byId.get(next).sourceCodeLocation.startOffset : doc.stage.sourceCodeLocation.endTag.startOffset;
+    let cursor = start, bytes = '', offset;
+    const spans = [];
+    for (const node of doc.pages) {
+      const loc = node.sourceCodeLocation;
+      if (loc.startOffset < start || loc.startOffset >= end) continue;
+      spans.push({ start: cursor, end: loc.startOffset });
+      bytes += doc.html.slice(cursor, loc.startOffset);
+      if (node === doc.byId.get(id)) offset = bytes.length;
+      cursor = loc.endOffset;
+    }
+    spans.push({ start: cursor, end });
+    bytes += doc.html.slice(cursor, end);
+    return { bytes, spans, offset };
+  }
+  const from = gaps(reference), to = gaps(target);
+  if (from.bytes === to.bytes) {
+    let remaining = from.offset;
+    for (const span of to.spans) {
+      const length = span.end - span.start;
+      if (remaining < length || (remaining === length && !next && previous)) return span.start + remaining;
+      remaining -= length;
+    }
+  }
+  // Keep the original neighbour rule when an external editor rewrote the shell.
+  return next ? target.byId.get(next).sourceCodeLocation.startOffset : previous ? target.byId.get(previous).sourceCodeLocation.endOffset : target.stage.sourceCodeLocation.endTag.startOffset;
+}
 // Only source ranges are changed: unrelated hand-authored markup remains byte-for-byte intact.
 export function restorePage(targetHTML, referenceHTML, id) {
   const target = inspectHTML(targetHTML), reference = inspectHTML(referenceHTML);
@@ -85,8 +120,7 @@ export function restorePage(targetHTML, referenceHTML, id) {
   let start, end, text = restored ? source(reference, restored) : '';
   if (old) { start = old.sourceCodeLocation.startOffset; end = old.sourceCodeLocation.endOffset; }
   else if (restored) {
-    const i = reference.ids.indexOf(id), next = reference.ids.slice(i + 1).find(x => target.byId.has(x)), previous = reference.ids.slice(0, i).reverse().find(x => target.byId.has(x));
-    start = end = next ? target.byId.get(next).sourceCodeLocation.startOffset : previous ? target.byId.get(previous).sourceCodeLocation.endOffset : target.stage.sourceCodeLocation.endTag.startOffset;
+    start = end = insertionOffset(target, reference, id);
   } else return targetHTML;
   return preserveCounters(patch(targetHTML, [{ start, end, text }]), targetHTML, referenceHTML);
 }

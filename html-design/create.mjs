@@ -77,16 +77,26 @@ export const stack = (key, children, box) => element(key, 'div', children, box, 
 export const group = (key, children, box) => element(key, 'div', children, box);
 
 export function page(title, children, { className = '', grid } = {}) {
-  const make = (id, ids, defaults, size) => {
+  const make = (id, ids, defaults, size, frame = '') => {
     if (typeof title !== 'string' || !title.trim()) throw new Error(`${id}: missing page title`);
     const g = layout(grid === undefined ? defaults : grid, size);
-    const attrs = g ? ` style="${g.style}"` : '';
+    const style = frame + (g?.style || '');
+    const attrs = style ? ` style="${style}"` : '';
     return `<section data-artboard="${id}" data-title="${escape(title)}" data-mode="flow" class="${escape(('page ' + className).trim())}"${attrs}>
 ${render(children, id, ids, g)}
 </section>`;
   };
   pageRenderers.add(make);
   return make;
+}
+
+// Existing documents need an explicit frame, including when their CSS is ID-specific.
+export function renderInsertedPage(make, id, ids, [width, height]) {
+  if (!pageRenderers.has(make)) throw new Error('Expected page(...) for inserted content');
+  if (![width, height].every(n => Number.isInteger(n) && n >= 1 && n <= 4096))
+    throw new Error('Invalid inherited page size');
+  const frame = `width:${width}px;height:${height}px;box-sizing:border-box;position:relative;overflow:hidden;flex-shrink:0;`;
+  return make(id, ids, false, [width, height], frame);
 }
 
 export async function createDeck(file, { title, pages, size = [1280, 720], grid = false, tokens = {}, css = '', lang = 'zh-CN' }) {

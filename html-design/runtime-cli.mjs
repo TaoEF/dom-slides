@@ -6,7 +6,8 @@ const help = `Local Canvas Runtime v1. Prints JSON. Document scripts stay disabl
 inspect <file.html> [--page <id>] [--element <id>] [--details] [--base-url <loopback-url>]
   Reads saved bytes, real CSS-pixel geometry, styles, resources and capabilities.
 apply <session.json> <request.json>
-  Stages an atomic sparse patch in a live AI work copy. Required revision identifies that work copy.
+  Stages a sparse patch or a separate insertPage/movePage/deletePage batch in a live AI work copy.
+  Page positions start at 1; omit position to append an insertion. Required revision identifies that work copy.
   Omitted style properties stay unchanged; null removes a declaration. Does not commit the document.
 check <file.html> [--base-url <loopback-url>]
   Reuses existing saved-file QA. No automatic fixes.
