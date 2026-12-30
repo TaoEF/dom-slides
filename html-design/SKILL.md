@@ -11,6 +11,8 @@ description: 生成和局部修改可视化编辑的 HTML 演示、PPT 设计、
 
 ## 1. 文件骨架（必须）
 
+**新建多页稿**有重复页眉、指标或图文版式时，优先看[生成 API](references/authoring.md)。可用同目录 `create.mjs` 的普通 JS 函数复用结构，按需选择 24×16 Grid、横排或纵排，生成下列标准 HTML。特殊 DOM 仍可手写。已有稿只走协作修改，禁止用生成器重建。
+
 ```html
 <!DOCTYPE html>
 <html lang="zh-CN">
