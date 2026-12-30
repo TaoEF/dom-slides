@@ -106,7 +106,8 @@ export async function stagePages(html, operations, inspect) {
       if (doc.byId.has(p.id)) break;
     }
   }
-  next += pages.slice(pending).map(p => p.source).join('') + html.slice(cursor);
+  const end = doc.stage.sourceCodeLocation.endTag.startOffset;
+  next += html.slice(cursor, end) + pages.slice(pending).map(p => p.source).join('') + html.slice(end);
   if (Buffer.byteLength(next) > 32 * 1024 * 1024) throw new Error('Page batch exceeds 32 MiB.');
   next = preserveCounters(next, html);
   const after = inspectHTML(next);

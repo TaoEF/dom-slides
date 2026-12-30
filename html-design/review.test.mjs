@@ -51,6 +51,26 @@ test('A03/A04/A05: additions/deletions are local; globals/scripts/order/ambiguou
   assert.match(restorePage(nested.replace('<b>x</b>', '<b>new</b>'), nested, 'p1'), /<b>x<\/b>/);
 });
 
+test('page undo preserves exact stage gaps and never promotes another pending page to document review', () => {
+  const ids = ['p1', 'p2', 'p3'];
+  const before = html('\n' + ids.map(id => page(id)).join('\n  <!-- gap -->\r\n') + '\n');
+  const shell = s => s.slice(s.indexOf('data-stage')).split('>').slice(1).join('>');
+  for (const id of ids) {
+    const removed = before.replace(page(id), '');
+    const restored = restorePage(removed, before, id);
+    assert.equal(shell(restored), shell(before));
+    assert.deepEqual(reviewDiff(before, restored).items, []);
+    const other = id === 'p1' ? 'p2' : 'p1';
+    const pending = restorePage(removed.replace(page(other), page(other, 'different length')), before, id);
+    assert.deepEqual(reviewDiff(before, pending).items.map(i => i.id), [other]);
+  }
+  const many = before.replace(page('p1'), '').replace(page('p2'), page('p9'));
+  const first = restorePage(many, before, 'p2');
+  assert.equal(reviewDiff(before, first).scope, 'pages');
+  const second = restorePage(first, before, 'p1');
+  assert.deepEqual(reviewDiff(before, second).items.map(i => i.id), ['p9']);
+});
+
 test('A03/A06/A07: restore preserves neighbors, unrelated bytes, current runtime, references and monotonic IDs', () => {
   const before = html(page('p1') + page('p2', '<svg><defs><path id="shape"/></defs><use href="#shape"/></svg>') + page('p3'));
   let current = html(page('p1', 'changed') + page('p3')).replace('<main data-stage>', '<main data-stage data-page-seq="20" data-element-seq="50">').replace('/*runtime*/', 'latest');

@@ -35,6 +35,8 @@ HTML/CSS/DOM是真值。JSON为有界派生状态。明确saved-file与AI-work-c
 
 ## Workflows
 
+单页恢复时，页面之间的换行和注释属于文档外壳。按相邻公共页之间的非页面源码位置插回原页，避免撤回一页后误报整稿变更。测试覆盖首、中、末页以及其他待审页。
+
 #77 扩展 apply。insertPage、movePage、deletePage 单独组成页面批次。位置从 1 开始，移动和删除按原有 pageId 选择。按源码区间保留页面、脚本与空白，在已有审阅计数器基础上分配 ID。Node 可传 page() 实例，JSON 可插入空白页。前后两次浏览器实测检查页面顺序、资源和新页尺寸。返回 order 与 page-order 影响范围，复用既有协作锁和版本检查。相对顺序改变触发文档级审阅，单纯增删通常可逐页恢复。正文中的页码及依赖顺序的 CSS 不自动改写。
 
 具体字段、限制与命令见references/canvas-runtime.md。QA直接复用qa.mjs。MCP以后只做薄映射。所有操作先隔离渲染验证，再用parse5 source locations局部写；无关字节保留。活跃稿始终先begin。

@@ -134,16 +134,19 @@ test("invalid page operations reject the whole batch without changing either fil
 });
 
 test("deleting the highest page preserves its sequence for the next apply and supports local undo", async () => {
-  const { s, sessionFile, file } = await session("pages-delete");
+  const original = html.replace("data-stage>", "data-stage>\n").replace("</section><section", "</section>\n<section").replace("</main>", "\n</main>");
+  const { s, sessionFile, file } = await session("pages-delete", original);
   const r = await applySession(sessionFile, patch(s.revision, [{ op: "deletePage", pageId: "p2" }]));
   const removed = await readFile(s.workFile, "utf8");
-  assert.deepEqual(reviewDiff(html, removed).items.map(i => [i.id, i.kind]), [["p2","deleted"]]);
+  assert.deepEqual(reviewDiff(original, removed).items.map(i => [i.id, i.kind]), [["p2","deleted"]]);
   const appended = await applySession(sessionFile, patch(r.source.revision, [{ op: "insertPage" }]));
   assert.deepEqual(appended.order, ["p1","p3"]);
   const done = await request("commit", { ...s, html: await readFile(s.workFile, "utf8") });
   const owner = await request("open", { path: s.path, revision: done.revision }, "");
   await request("review/undo", { path: s.path, revision: done.revision, generation: done.review.generation, scope: "p2", token: owner.token }, "");
-  assert.deepEqual(inspectHTML(await readFile(file, "utf8")).ids, ["p1","p2","p3"]);
+  const restored = await readFile(file, "utf8");
+  assert.deepEqual(inspectHTML(restored).ids, ["p1","p2","p3"]);
+  assert.deepEqual(reviewDiff(original, restored).items.map(i => i.id), ["p3"]);
 });
 test("inspect saved DOM returns stable scope, real dimensions, declared vs computed evidence and no content scripts", async () => {
   const file = path.join(root, "inspect.html");
