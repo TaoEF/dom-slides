@@ -41,8 +41,11 @@ export function isGuideMeta(node) {
   return attrs[marker] === version && Object.hasOwn(fields, attrs.name) && attrs.content === fields[attrs.name];
 }
 
-export function updateGuide(head) {
+export function updateGuide(head, { refresh = false } = {}) {
   // Called on the serialization clone, never the live document.
+  // Replacing unknown metadata in a working file counts as a global edit
+  // and would implicitly accept unrelated pending pages. Refresh copies only.
+  if (!refresh && head.querySelector(`:scope > meta[${marker}]`)) return;
   for (const node of head.querySelectorAll(`:scope > meta[${marker}="${version}"]`)) {
     if (Object.hasOwn(fields, node.name) && !node.hasAttribute('http-equiv') && !node.hasAttribute('charset'))
       node.remove();

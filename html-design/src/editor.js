@@ -2499,7 +2499,7 @@ import {
       save: () => save(),
       download: async () => {
         try {
-          const html = serialize();
+          const html = serialize(true, { refresh: true });
           download(await portableHTML(html, { baseURL: document.baseURI, liveImages: [...root.querySelectorAll('img')] }));
           toast('已下载可离线 HTML');
         } catch (error) {
@@ -3029,7 +3029,7 @@ import {
         }),
       );
     }
-    function serialize(finish = true) {
+    function serialize(finish = true, guideOptions) {
       if (finish) { crop.finish(); endText(); }
       measure();
       const doc = root.cloneNode(true);
@@ -3050,7 +3050,7 @@ import {
           n.removeAttribute("data-editor-drop-target");
           n.removeAttribute("data-editor-drag-source");
         });
-      updateGuide(doc.querySelector("head"));
+      updateGuide(doc.querySelector("head"), guideOptions);
       return "<!DOCTYPE html>\n" + doc.outerHTML;
     }
     function download(text, name = fileName()) {

@@ -257,6 +257,7 @@ test('F06: independent seeded demo refuses any overwrite and includes two real p
   await writeFile(path.join(root, 'html-design/editor.js'), '/* test runtime */');
   const { createReviewDemo } = await import('./review-demo.mjs');
   const demo = await createReviewDemo(root, 'demos/trial.html'), bytes = await readFile(demo.file);
+  assert.equal(bytes.toString().split('</head>')[0].split(guideHTML).length, 2);
   const store = createDocumentStore(root), state = await store.handle('open', { path: demo.path, revision: revisionOf(bytes) });
   assert.equal(state.review.items.length, 2);
   await assert.rejects(createReviewDemo(root, 'demos/trial.html'), e => e.code === 'EEXIST'); assert.deepEqual(await readFile(demo.file), bytes);

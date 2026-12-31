@@ -1700,7 +1700,8 @@ Agent 修改打开中的文档请按 html-design/references/collaboration.md 的
   var guideHTML = Object.entries(fields2).map(
     ([name, value]) => `<meta name="${name}" ${marker}="${version}" content="${value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
   ).join("");
-  function updateGuide(head) {
+  function updateGuide(head, { refresh = false } = {}) {
+    if (!refresh && head.querySelector(`:scope > meta[${marker}]`)) return;
     for (const node of head.querySelectorAll(`:scope > meta[${marker}="${version}"]`)) {
       if (Object.hasOwn(fields2, node.name) && !node.hasAttribute("http-equiv") && !node.hasAttribute("charset"))
         node.remove();
@@ -11949,7 +11950,7 @@ Agent 修改打开中的文档请按 html-design/references/collaboration.md 的
         save: () => save(),
         download: async () => {
           try {
-            const html = serialize();
+            const html = serialize(true, { refresh: true });
             download(await portableHTML(html, { baseURL: document.baseURI, liveImages: [...root.querySelectorAll("img")] }));
             toast("已下载可离线 HTML");
           } catch (error) {
@@ -12458,7 +12459,7 @@ Agent 修改打开中的文档请按 html-design/references/collaboration.md 的
           })
         );
       }
-      function serialize(finish = true) {
+      function serialize(finish = true, guideOptions) {
         if (finish) {
           crop.finish();
           endText();
@@ -12476,7 +12477,7 @@ Agent 修改打开中的文档请按 html-design/references/collaboration.md 的
           n.removeAttribute("data-editor-drop-target");
           n.removeAttribute("data-editor-drag-source");
         });
-        updateGuide(doc.querySelector("head"));
+        updateGuide(doc.querySelector("head"), guideOptions);
         return "<!DOCTYPE html>\n" + doc.outerHTML;
       }
       function download(text, name = fileName()) {
