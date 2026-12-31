@@ -18,6 +18,12 @@ $dom-slides 为新产品做一份 6 页发布演示，保存为可编辑 HTML。
 
 技能调用名为 `dom-slides`，源码路径仍保留 `html-design/`；CLI 可在没有标准目录技能时通过递归搜索发现仓库的 `html-design/SKILL.md`（[发现规则](https://github.com/vercel-labs/skills/blob/main/docs/creating-skills.md#skill-discovery)）。安装技能提供指令与内嵌编辑器资源，不会安装 Node.js、本项目依赖或启动服务。
 
+## 分享给另一位用户或 Agent
+
+通过「导出 → 下载 HTML」分享单个文件。接收者可以用浏览器直接打开、编辑并下载副本。Agent 读取文件开头的 `dom-slides-guide` 就能找到文档结构、仓库、Skill 安装与调用示例、本地服务启动步骤。说明是静态文字，不会触发安装。
+
+新版生成器自动写入说明。旧文件仍使用各自内嵌的编辑器，升级内嵌编辑器后，下次保存或下载会补上说明。
+
 ## 用代码新建多页稿
 
 可用[新建 API](html-design/references/authoring.md)复用页面函数，用可选网格定位图文，或采用原生 CSS 布局。在完整源码根目录执行 `node html-design/create-demo.mjs toys.html` 可生成三页独立样例。需指定新路径，后续编辑直接保存 HTML。

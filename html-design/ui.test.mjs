@@ -6,6 +6,8 @@ import path from "node:path";
 import { chromium } from "playwright";
 import JSZip from "jszip";
 import { exportDocument, browserOptions } from "./export.mjs";
+import { guideHTML } from "./document-guide.mjs";
+import { createPreviewServer } from "./server.mjs";
 
 let browser, editor;
 const fixture = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Editor UI</title><style>
@@ -73,6 +75,7 @@ test('Download HTML embeds the editor, images and linked CSS for offline reopeni
     const pending = page.waitForEvent('download');
     await page.locator('[data-act=download]').click();
     const downloaded = await readFile(await (await pending).path(), 'utf8');
+    assert.ok(downloaded.split('</head>')[0].includes(guideHTML));
     assert.doesNotMatch(downloaded, /<script[^>]+src=|<link[^>]+stylesheet|src="\/photo\.svg"|url\("\/texture\.svg"\)/);
     const file = path.join(folder, 'portable.html');
     await writeFile(file, downloaded);
@@ -85,9 +88,61 @@ test('Download HTML embeds the editor, images and linked CSS for offline reopeni
       assert.equal(await offline.locator('[data-artboard]').evaluate(node => node.offsetWidth), 800);
       assert.equal(await offline.locator('img[data-el=photo]').evaluate(node => node.complete && node.naturalWidth > 0 && node.src.startsWith('data:')), true);
       assert.equal(await offline.locator('[data-act=edit]').isEnabled(), true);
+      const again = offline.waitForEvent('download');
+      await offline.locator('[data-act=export]').click();
+      await offline.locator('[data-act=download]').click();
+      const copy = await readFile(await (await again).path(), 'utf8');
+      assert.equal(copy.split('</head>')[0].split(guideHTML).length, 2);
+      await writeFile(path.join(folder, 'shared.html'), copy);
       assert.deepEqual(remote, []);
     } finally { await offline.close(); }
+    const server = await createPreviewServer({ root: folder, port: 0 });
+    const receiver = await browser.newPage();
+    try {
+      receiver.setDefaultTimeout(8000);
+      await receiver.goto('http://127.0.0.1:' + server.address().port + '/shared.html');
+      await receiver.locator('.state-text').filter({ hasText: /^已保存$/ }).waitFor();
+      await receiver.locator('[data-act=edit]').click();
+      const title = receiver.locator('[data-el=title]');
+      await title.dblclick();
+      await title.fill('Recipient edit');
+      const saved = receiver.waitForResponse(r => r.url().endsWith('/document/save') && r.ok());
+      await receiver.keyboard.press('Escape');
+      await saved;
+      const updated = await readFile(path.join(folder, 'shared.html'), 'utf8');
+      assert.equal(updated.split('</head>')[0].split(guideHTML).length, 2);
+      assert.doesNotMatch(updated, /<script[^>]*data-editor-connection/);
+      await receiver.reload();
+      assert.equal(await title.textContent(), 'Recipient edit');
+    } finally {
+      await receiver.close();
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    }
   } finally { await page.close(); await rm(folder, { recursive: true, force: true }); }
+});
+
+test('repeated serialization replaces stale guide metadata only on the copy and preserves custom head tags', async () => {
+  const p = await browser.newPage();
+  try {
+    const custom = '<meta name="generator" content="Studio"><meta name="author" content="A">';
+    const stale = '<meta name="dom-slides-guide" data-dom-slides-guide="1" content="obsolete">';
+    await p.setContent(fixture.replace('<head>', '<head>' + custom + stale + stale));
+    await p.addScriptTag({content: editor});
+    const pending = p.waitForEvent('download');
+    await p.locator('[data-act=export]').click();
+    await p.locator('[data-act=download]').click();
+    const downloaded = await readFile(await (await pending).path(), 'utf8');
+    const metadata = await p.evaluate(html => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      return [...doc.head.querySelectorAll('meta')].map(m => [m.name, m.content]);
+    }, downloaded);
+    assert.deepEqual(metadata.filter(([name]) => name === 'generator'), [['generator', 'Studio']]);
+    assert.ok(metadata.some(([name, value]) => name === 'author' && value === 'A'));
+    const guides = metadata.filter(([name]) => name === 'dom-slides-guide');
+    assert.equal(guides.length, 1);
+    assert.match(guides[0][1], /npx skills add/);
+    assert.equal(await p.locator('head meta[content=obsolete]').count(), 2);
+  } finally { await p.close(); }
 });
 async function current(p) {
   return p.locator("[data-editor-current]").getAttribute("data-artboard");

@@ -3,6 +3,7 @@ import { arrowBendHandle, arrowHasFill, arrowLabel, arrowMenuParameters, arrowRe
 import { createWorkspaceTransfer } from "./workspace-transfer.js";
 import { paintedDiv } from "./painted-container.js";
 import { portableHTML } from "./portable-html.js";
+import { updateGuide } from "../document-guide.mjs";
 import { selectionFrame, frameCorner, resizeCursor, sameSelection, rotationGroups, groupLocalAngle, writeGroupAngle } from './oriented-selection.js';
 import { isGroup, groupRoots, objectRect, logicalTarget, groupProblem, groupStructureProblem, stableGroupMarkup, layoutProbe } from "./groups.js";
 import { createCrop, cropImage } from './crop.js';
@@ -3049,6 +3050,7 @@ import {
           n.removeAttribute("data-editor-drop-target");
           n.removeAttribute("data-editor-drag-source");
         });
+      updateGuide(doc.querySelector("head"));
       return "<!DOCTYPE html>\n" + doc.outerHTML;
     }
     function download(text, name = fileName()) {

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { reviewDiff, restorePage, restoreDocument } from './review-html.mjs';
 import { createDocumentStore, revisionOf } from './documents.mjs';
+import { guideHTML } from './document-guide.mjs';
 const page = (id, text = id) => `<section data-artboard="${id}" data-mode="flow"><h1 data-el="${id}-title">${text}</h1></section>`;
 const html = (pages = page('p1') + page('p2'), css = 'body{margin:0}', extra = '') => `<!DOCTYPE html><html lang="en"><head><title>Review</title><style>${css}</style></head><body><main data-stage>${pages}</main>${extra}<script data-editor>/*runtime*/</script></body></html>`;
 const rejected = p => assert.rejects(p, e => e.status === 409);
@@ -31,6 +32,19 @@ async function fixture(t, options = {}, initial = html()) {
   };
   return { root, file, call, ai, current, review, restart: async () => { store = createDocumentStore(root, options); await open(); }, open };
 }
+
+test('handoff metadata never turns a page edit into document review or hides other head changes', () => {
+  const before = html(), updated = before.replace('<head>', '<head>' + guideHTML);
+  assert.deepEqual(reviewDiff(before, updated).items, []);
+  const edit = updated.replace('>p1</h1>', '>changed</h1>');
+  assert.deepEqual(reviewDiff(before, edit).items.map(i => i.id), ['p1']);
+  assert.deepEqual(reviewDiff(before, restorePage(edit, before, 'p1')).items, []);
+  for (const changed of [
+    updated.replace('github.com/TaoEF', 'example.com/other'),
+    updated.replace('<meta ', '<meta http-equiv="refresh" '),
+    updated.replace('</head>', '<meta name="author" content="someone"></head>'),
+  ]) assert.equal(reviewDiff(before, changed).scope, 'document');
+});
 
 test('A01/A02: tree semantics ignore derived fields and editor upgrades but preserve text/style whitespace', () => {
   const a = html();

@@ -1,5 +1,6 @@
 // Creation only. The resulting HTML is the sole editable document.
 import { readFile, writeFile } from 'node:fs/promises';
+import { guideHTML } from './document-guide.mjs';
 
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -116,7 +117,7 @@ export async function createDeck(file, { title, pages, size = [1280, 720], grid 
   });
   const editor = await readFile(new URL('./editor.js', import.meta.url), 'utf8');
   const html = `<!DOCTYPE html>
-<html lang="${escape(lang)}"><head><meta charset="utf-8">
+<html lang="${escape(lang)}"><head><meta charset="utf-8">${guideHTML}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)}</title>
 <style data-design>:root{${vars}}</style>

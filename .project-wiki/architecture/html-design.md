@@ -6,8 +6,10 @@ owners:
   - html-design/src/
   - html-design/server.mjs
   - html-design/build.mjs
-updated: 2026-12-30
+updated: 2026-12-31
 sources:
+  - path: html-design/document-guide.mjs
+    status: current
   - path: html-design/create.mjs
     status: current
   - path: html-design/create.test.mjs
@@ -49,6 +51,8 @@ confidence: high
 
 
 ## Contracts
+
+单文件交接说明由 `document-guide.mjs` 提供。新稿通过 `guideHTML` 写入，编辑器只在序列化副本上更新 head 内带版本标记的受管 meta，保留第三方 generator。说明包含公开的离线使用、Skill 和服务入口，不含运行时凭证。审阅只忽略与当前生成内容完全一致的说明标签。旧稿要升级内嵌编辑器才会在保存时补齐。
 
 画板使用 `[data-stage]` / `[data-artboard]`。HTML 内嵌内容、样式和编辑器；界面使用 Shadow DOM。本地服务默认绑定 127.0.0.1:8876，属于本机工具，不作为远程多用户服务部署。
 

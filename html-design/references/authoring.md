@@ -2,7 +2,7 @@
 
 适合有共用页眉、重复版式或跨行列布局的新稿。若只有一个特殊页面或需要自定义 SVG、富文本、表格等结构，可直接按 SKILL 的 HTML 契约编写。这里的 API 不限制编辑器能处理的 DOM。
 
-只依赖 Node 内置模块和同目录的 `editor.js`。以下代码在源码根目录另存为 `make.mjs`，运行 `node make.mjs`。若使用已安装且含这两个文件的 skill，把 import 换成生成脚本到该目录的相对路径或绝对路径。目标目录须已存在。新文件使用独占创建，路径被占用会失败。
+`create.mjs` 只依赖 Node 内置模块和同目录的 `editor.js`、`document-guide.mjs`。生成的 HTML 已内嵌编辑器和交接说明。以下代码在源码根目录另存为 `make.mjs`，运行 `node make.mjs`。若使用已安装且含这三个文件的 skill，把 import 换成生成脚本到该目录的相对路径或绝对路径。目标目录须已存在。新文件使用独占创建，路径被占用会失败。
 
 ```js
 import { createDeck, page, text, row, stack } from './html-design/create.mjs';
