@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { editorGeneration } from "./document-guide.mjs";
 import { readFile } from "node:fs/promises";
 const pretextLicense = await readFile("node_modules/@chenglou/pretext/LICENSE", "utf8");
 const license = await readFile("node_modules/lucide/LICENSE", "utf8");
@@ -13,7 +14,7 @@ await build({
   charset: "utf8",
   banner: {
     js:
-      "/*! html-design editor v7 · 自动生成，请修改 src/ 后运行 npm run build */\n/*! Lucide icons: " +
+      `/*! html-design editor ${editorGeneration} · 自动生成，请修改 src/ 后运行 npm run build */\n/*! Lucide icons: ` +
       license +
       " */\n/*! Pretext: " + pretextLicense + " */",
   },

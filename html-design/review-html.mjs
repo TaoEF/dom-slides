@@ -1,4 +1,5 @@
 import { parse } from 'parse5';
+import { isGuideMeta } from './document-guide.mjs';
 
 const attr = (n, name) => n?.attrs?.find(a => a.name === name)?.value;
 const has = (n, name) => n?.attrs?.some(a => a.name === name);
@@ -7,7 +8,7 @@ const walk = function* (n) { yield n; for (const c of children(n)) yield* walk(c
 const ignored = n => has(n, 'data-editor') || has(n, 'data-editor-ui') || has(n, 'data-editor-connection') || (n.tagName === 'style' && has(n, 'data-editor-style')) || attr(n, 'id') === 'codex-browser-sidebar-comments-root';
 const derived = name => name === 'data-bbox' || name === 'contenteditable' || name === 'data-page-seq' || name === 'data-element-seq' || name === 'data-editing' || name.startsWith('data-editor-');
 function signature(n, shell = false, commonPages = new Set()) {
-  if (ignored(n)) return null;
+  if (ignored(n) || isGuideMeta(n)) return null;
   if (shell && has(n, 'data-artboard')) return commonPages.has(attr(n, 'data-artboard')) ? ['page', attr(n, 'data-artboard')] : null;
   if (n.nodeName === '#comment') return null;
   if (n.nodeName === '#documentType') return ['doctype', n.name, n.publicId, n.systemId];

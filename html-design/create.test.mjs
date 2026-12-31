@@ -11,6 +11,7 @@ import { browserOptions } from './export.mjs';
 import { createPreviewServer } from './server.mjs';
 import { inspectFile } from './runtime.mjs';
 import { checkFile } from './qa.mjs';
+import { guideHTML } from './document-guide.mjs';
 
 async function target(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'dom-create-'));
@@ -27,6 +28,13 @@ test('new decks escape copy, expand shared functions and never replace a file', 
   ] };
   await createDeck(file, spec);
   const source = await readFile(file, 'utf8');
+  const start = Buffer.from(source).subarray(0, 2048).toString('utf8');
+  assert.ok(start.includes(guideHTML));
+  assert.match(start, /npx skills add TaoEF\/dom-slides --skill dom-slides -a codex/);
+  assert.match(start, /git clone https:\/\/github.com\/TaoEF\/dom-slides.git\ncd dom-slides\nnpm ci/);
+  assert.match(start, /npm start\n.*127\.0\.0\.1:8876\/demos\/shared.html/);
+  assert.match(start, /\$dom-slides /);
+  assert.match(start, /references\/collaboration.md/);
   assert.match(source, /data-title="Say &quot;hi&quot;"/);
   assert.match(source, /p1-cards-b-name" class="name">a<br>&lt;\/p&gt;&lt;script&gt;/);
   assert.match(source, /alt="&quot; onerror=&quot;bad"/);

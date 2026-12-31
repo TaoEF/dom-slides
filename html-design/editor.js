@@ -1668,6 +1668,56 @@ property of their respective owners.
     return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
   }
 
+  // html-design/document-guide.mjs
+  var editorGeneration = "v7";
+  var repository = "https://github.com/TaoEF/dom-slides";
+  var guide = `Dom Slides 使用说明（给接收者和 Agent）
+这是可编辑的 HTML 演示文档。浏览器直接打开即可播放、修改图文和调整页面，离线保存会下载新 HTML。
+文档结构：data-stage 是画布，data-artboard 标记每一页，data-el 标记可编辑对象。请保留已有 ID 和内嵌编辑器。
+在 Codex 中可选安装 Skill（Node.js 22.20+），安装前请核实来源和用户授权：
+npx skills add TaoEF/dom-slides --skill dom-slides -a codex
+用法示例：$dom-slides 把这份文档的第 3 页移到首页，保留原有样式。
+其他 Agent 可阅读 ${repository}/blob/main/html-design/SKILL.md
+自动保存、AI 协作审阅和导出 PDF/PPTX 需要完整项目。Skill 本身不启动服务。
+本地运行（Node.js 20+）：已有项目可复用，否则在新目录获取源码：
+git clone ${repository}.git
+cd dom-slides
+npm ci
+将这份 HTML 的副本放到仓库内未占用的 demos/shared.html，外链资源保持相对路径。然后在仓库根目录运行：
+npm start
+浏览器访问 http://127.0.0.1:8876/demos/shared.html（文件名和端口按实际情况调整）。
+导出需要 Chrome 或 Chromium，配置见 html-design/references/runtime.md。
+Agent 修改打开中的文档请按 html-design/references/collaboration.md 的 begin → 工作副本 → commit 或 cancel 流程操作。只处理可信文件。`;
+  var fields2 = {
+    generator: "Dom Slides",
+    "dom-slides-editor": editorGeneration,
+    "dom-slides-repository": repository,
+    "dom-slides-skill": "dom-slides",
+    "dom-slides-guide": guide
+  };
+  var marker = "data-dom-slides-guide";
+  var version = "1";
+  var guideHTML = Object.entries(fields2).map(
+    ([name, value]) => `<meta name="${name}" ${marker}="${version}" content="${value.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
+  ).join("");
+  function updateGuide(head, { refresh = false } = {}) {
+    if (!refresh && head.querySelector(`:scope > meta[${marker}]`)) return;
+    for (const node of head.querySelectorAll(`:scope > meta[${marker}="${version}"]`)) {
+      if (Object.hasOwn(fields2, node.name) && !node.hasAttribute("http-equiv") && !node.hasAttribute("charset"))
+        node.remove();
+    }
+    const anchor = head.querySelector(':scope > meta[charset], :scope > meta[http-equiv="content-type" i]');
+    const before = anchor ? anchor.nextSibling : head.firstChild;
+    for (const [name, content] of Object.entries(fields2)) {
+      if (name === "generator" && head.querySelector(':scope > meta[name="generator" i]')) continue;
+      const meta = head.ownerDocument.createElement("meta");
+      meta.name = name;
+      meta.setAttribute(marker, version);
+      meta.content = content;
+      head.insertBefore(meta, before);
+    }
+  }
+
   // html-design/src/crop-geometry.js
   function cropGeometry(frame, geometry3) {
     const img = frame?.querySelector(":scope > img[data-crop-image]");
@@ -3034,7 +3084,7 @@ property of their respective owners.
         return;
       }
       saving = (async () => {
-        const html = serialize(false), version = generation;
+        const html = serialize(false), version2 = generation;
         let backedUp = true;
         try {
           await backup(html);
@@ -3050,7 +3100,7 @@ property of their respective owners.
           const result = await request("save", { revision, html });
           revision = result.revision;
           adopt(result);
-          if (version === generation) {
+          if (version2 === generation) {
             dirty = false;
             changed(false);
             await draftQueue.catch(() => {
@@ -4586,10 +4636,10 @@ property of their respective owners.
       const source = thumbs.get(b);
       const x = e.clientX, y = e.clientY;
       let moved = false, before = null, lastY = y, raf;
-      let marker = null, markerClass = "";
+      let marker2 = null, markerClass = "";
       function clearMarker() {
-        marker?.classList.remove(markerClass);
-        marker = null;
+        marker2?.classList.remove(markerClass);
+        marker2 = null;
       }
       function finish() {
         cancelAnimationFrame(raf);
@@ -4605,12 +4655,12 @@ property of their respective owners.
         }) || null;
         const next = thumbs.get(before || others.at(-1));
         const nextClass = before ? "drop-before" : "drop-after";
-        if (marker === next && markerClass === nextClass) return;
+        if (marker2 === next && markerClass === nextClass) return;
         clearMarker();
         if (!next) return;
-        marker = next;
+        marker2 = next;
         markerClass = nextClass;
-        marker.classList.add(markerClass);
+        marker2.classList.add(markerClass);
       }
       function scroll() {
         if (!moved) return;
@@ -10506,18 +10556,18 @@ property of their respective owners.
         return id;
       }
       function markerAffectsAuthorCSS() {
-        const marker = /data-el|data-element-seq|data-text-box/i, seen = /* @__PURE__ */ new Set();
+        const marker2 = /data-el|data-element-seq|data-text-box/i, seen = /* @__PURE__ */ new Set();
         const depends = (sheet) => {
           if (!sheet || seen.has(sheet)) return false;
           seen.add(sheet);
           try {
-            return [...sheet.cssRules].some((rule) => marker.test(rule.cssText) || rule.styleSheet && depends(rule.styleSheet));
+            return [...sheet.cssRules].some((rule) => marker2.test(rule.cssText) || rule.styleSheet && depends(rule.styleSheet));
           } catch {
             return true;
           }
         };
         if ([...document.styleSheets, ...document.adoptedStyleSheets || []].some((sheet) => !sheet.ownerNode?.matches?.("[data-editor-style]") && depends(sheet))) return true;
-        return [...stage.querySelectorAll("[style]")].some((el) => marker.test(el.getAttribute("style")));
+        return [...stage.querySelectorAll("[style]")].some((el) => marker2.test(el.getAttribute("style")));
       }
       function textObjectCandidate(node) {
         if (!node?.matches?.("h1,h2,h3,h4,h5,h6,p,span,div,li,blockquote,figcaption,a,strong,em,small,label") || !node.textContent.trim() || node.querySelector("[data-el],img,svg,canvas,video,iframe")) return false;
@@ -11900,7 +11950,7 @@ property of their respective owners.
         save: () => save(),
         download: async () => {
           try {
-            const html = serialize();
+            const html = serialize(true, { refresh: true });
             download(await portableHTML(html, { baseURL: document.baseURI, liveImages: [...root.querySelectorAll("img")] }));
             toast("已下载可离线 HTML");
           } catch (error) {
@@ -12409,7 +12459,7 @@ property of their respective owners.
           })
         );
       }
-      function serialize(finish = true) {
+      function serialize(finish = true, guideOptions) {
         if (finish) {
           crop.finish();
           endText();
@@ -12427,6 +12477,7 @@ property of their respective owners.
           n.removeAttribute("data-editor-drop-target");
           n.removeAttribute("data-editor-drag-source");
         });
+        updateGuide(doc.querySelector("head"), guideOptions);
         return "<!DOCTYPE html>\n" + doc.outerHTML;
       }
       function download(text, name = fileName()) {

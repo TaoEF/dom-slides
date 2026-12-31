@@ -68,6 +68,29 @@ test('F01/F02/F03/C04/C05: owner preview reviews pages, before is isolated, acce
   assert.ok(await f.page.locator('[data-act=undo]').isEnabled());
 });
 
+test('saving with an older handoff guide leaves AI changes on other pages undoable', async t => {
+  const f = await fixture(t, 'stale-guide');
+  const stale = '<meta name="dom-slides-guide" data-dom-slides-guide="1" content="obsolete">';
+  await writeFile(f.file, (await readFile(f.file, 'utf8')).replace('</head>', stale + '</head>'));
+  await f.load();
+  await f.ai(h => h.replace('Original one', 'AI one'));
+  await f.page.locator('[data-el=p1-title]').filter({ hasText: 'AI one' }).waitFor();
+  await f.page.locator('[data-act=edit]').click();
+  await f.page.locator('[data-act=next]').first().click();
+  await f.page.locator('[data-el=p2-title]').dblclick();
+  const saved = f.page.waitForResponse(r => r.url().endsWith('/document/save') && r.ok());
+  await f.page.locator('[contenteditable=true]').fill('Human two');
+  await f.page.keyboard.press('Escape');
+  await saved;
+  const after = await readFile(f.file, 'utf8');
+  assert.ok(after.includes(stale));
+  assert.match(after, /Human two/);
+  await f.show();
+  await f.action('p1', 'undo').click();
+  await f.page.locator('[data-el=p1-title]').filter({ hasText: 'Original one' }).waitFor({ state: 'attached' });
+  assert.match(await readFile(f.file, 'utf8'), /Human two/);
+});
+
 test('C01/C03: active typing flushes before review; stale target never overwrites manual text', async t => {
   const f = await fixture(t, 'manual'); await f.load();
   await f.ai(h => h.replace('Original one', 'AI one').replace('Original two', 'AI two'));
